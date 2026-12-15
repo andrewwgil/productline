@@ -41,5 +41,5 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# Arcade API request logs
-.arcade-api/
+# Printify live-test output
+.printify-test/

@@ -1,97 +1,123 @@
 # productline
 
-Paste an artist's portfolio URL to get a branded, made-to-order product line built with the [Arcade API](https://docs.arcade.ai). Built for Shopping 3.0, the AI Commerce Hackathon with Arcade (SF Tech Week, Oct 11 2026).
+Paste an artist's portfolio URL (or upload images, or share a post) and get a branded product line of real, priced, print-on-demand products, made in a [Printify](https://printify.com) shop from the artist's own work.
 
-Needs `ARCADE_API_KEY`. `OPENAI_API_KEY` is recommended: GPT is the creative director that reads the work and tells Arcade what to make.
+Printify prints artwork; it does not invent it. So the artist's images are the designs. Productline reads the taste (palette, motifs, voice), decides which image goes on which product and how it sits there (placed with a margin, tiled as a half-drop repeat, or full bleed), composes the print file with sharp, uploads it, creates the product, reprices it from Printify's real cost, and shows Printify's mockups.
 
-**Flow**
-1. **Intake.** Paste a portfolio URL (`/api/scrape`) or upload up to 10 images or a `.zip` (`/api/upload`). Every image is fetched once, flattened, fit inside 1024px, and re-encoded as JPEG, so later steps never touch the original site. Scraped pages drop icons, tiny images and near-duplicates, then offer up to 24 candidates.
+`PRINTIFY_API_TOKEN` and `PRINTIFY_SHOP_ID` make it real. Without the token, an in-memory mock of Printify runs every flow end to end. `OPENAI_API_KEY` is optional: GPT is the creative director that names the line and picks the pairings; without it, a rules read does the same job more plainly.
+
+## Flow
+1. **Intake.** Paste a portfolio URL (`/api/scrape`) or upload up to 10 images or a `.zip` (`/api/upload`). Every image is fetched once, flattened, fit inside 1024px, and re-encoded as JPEG. Scraped pages drop icons, tiny images and near-duplicates, then offer up to 24 candidates.
 2. **Pick.** For a scraped site, the artist keeps up to 10 images. Uploads skip this step.
-3. **Read.** `/api/direct` sends the 10 images (low detail) and the page text to GPT (`OPENAI_MODEL`, default `gpt-5.5`) with a strict JSON schema. It returns the brand, a brief, a 5-color palette checked against the measured pixel palette, motifs, voice, and a plan: 3 print products and 1 jewelry piece, with categories chosen from Arcade's live `categories/list`, an Arcade prompt for each, and which images each print should use as references. Without the key, or if GPT fails, `lib/taste.ts` rules make the plan and the review screen says so.
-4. **One screen for the line.** The taste sits on top, and the 4 products sit below in columns. Before building, each column shows Arcade's blank photo of that category (`imageUrl` from `categories/list`; jewelry has none there, so it uses Arcade's jewelry tiles in `public/categories/`), with the images guiding that print fanned in the corner, or the palette for jewelry. "Build the line" turns each column into its loading state and then into the finished product.
-5. **Build.** All selected images are uploaded as Arcade references (`references/createUpload` → PUT → `references/create`; this starts during step 3). Each product is one `patterns/create` job with its `categoryId`, so Arcade designs the pattern and builds the product together. Prints send up to 3 references and the palette as `colors`. Jewelry sends only the prompt and `categoryId`; if Arcade rejects the prompt for that category, it retries once with a plain prompt. `/api/make` starts a job and the browser polls `/api/make/status` every 4 seconds. The line is kept in `sessionStorage`, so a reload resumes it.
-6. **Product page.** Clicking a finished product opens it at `#<item key>` (the browser back button returns to the line). It shows Arcade's images plus the flat print, the specs parsed from the product description's "- Label: Value" lines, the line's palette as Color, quantity, the maker's volume discount, Product Details, Dimensions, care for the chosen fabric only, and a made-to-order note linking Arcade's shipping and return policies. "Edit in Arcade" links to arcade.ai, since API products have no Arcade page. "Buy Now" calls `checkouts/create` with the quantity (`dropShip: true` for quantity 1) and opens Arcade's hosted checkout in a new tab.
+3. **Read.** `/api/direct` sends the images and page text to GPT (`OPENAI_MODEL`, default `gpt-5.5`) with a strict JSON schema, plus the curated Printify items with their prices. It returns the brand, brief, an 8-color palette checked against the measured pixel palette, motifs, voice, and 4 products: which item, which image, which layout, which palette color as the ground, a name, and copy. Without the key (or if GPT fails) `lib/taste.ts` rules make the plan.
+4. **One screen for the line.** Each column shows the blank item (the Printify catalog photo; a drawn blank in mock mode) with the chosen artwork and layout in the corner, and an estimated price.
+5. **Build.** `/api/make` makes one product: compose the print file for the item's print area (`lib/printify/design.ts`), `POST /v1/uploads/images.json`, `POST /v1/shops/{shop}/products.json` with the blueprint, print provider, enabled variants and `print_areas`, then read each variant's real `cost` and `PUT` the price to cost + markup. The card shows Printify's mockups (`product.images[].src`) and the real price.
+6. **Product page.** Mockups plus the flat print file, specs (blueprint, blank, print provider, options), palette, cost/price/margin, and **Publish** (below). The same product has a public page at `/p/<productId>`.
 
-Limits live in `lib/limits.ts`.
+## Printify catalog and pricing
+
+Everything that decides what is sold and for how much lives in **`lib/printify/config.ts`**: the curated items and the `MARKUP`.
+
+| Item | Pinned blueprint / provider | Variants enabled | Est. cost | Retail |
+| --- | --- | --- | --- | --- |
+| Matte Poster | 282 Matte Vertical Posters / 99 | 3 sizes (12×18, 18×24, 24×36 class) | $7.00 | $12 |
+| Ceramic Mug | 68 Mug 11oz / 1 | 11oz, 15oz | $4.80 | $9 |
+| Cotton Tee | 12 Unisex Jersey Short Sleeve Tee (Bella+Canvas 3001) / 99 | White, S–2XL | $9.50 | $16 |
+| All-Over Tote | 553 Tote Bag (AOP) / 10 | 16×16 or 18×18 | $13.00 | $21 |
+| Square Pillow | 220 Spun Polyester Square Pillow / 10 | 18×18, 14/16, 20×20 | $15.00 | $24 |
+| Tough Phone Case | 421 Tough Phone Cases / 23 | 6 current iPhone/Galaxy models | $10.50 | $17 |
+| Kiss-Cut Sticker | 400 Kiss-Cut Stickers / 99 | 3×3, 4×4, 6×6 | $2.20 | $7 |
+
+- **Pins are verified at runtime.** `lib/printify/catalog.ts` fetches the pinned blueprint and checks its title against the item's patterns. If the pin is gone or renamed it searches `/v1/catalog/blueprints.json` by title, then picks a print provider by preference, then picks variants by color and size. The resolution is cached for 12 hours. `npm run printify:test -- --catalog` prints what your account actually resolves, so you can update the pins.
+- **Cost is real once a product exists.** Printify's catalog does not expose variant cost; it appears on a product's variants after creation. So each product is created at the estimate and immediately repriced per variant from its real cost. Observed costs are remembered (memory and `/tmp`) and seeded from existing shop products, so the line's estimates and the prize wheel's tiers converge on real numbers.
+- **Markup:** `retail = max(cost × 1.6, cost + $4)`, rounded up to the whole dollar. Change `MARKUP` to change every price.
+
+## Publish, and what you need to sell
+
+The product page's **Publish** button calls `POST /v1/shops/{shop}/products/{id}/publish.json`. What happens next depends on the shop's `sales_channel` (`GET /v1/shops.json`):
+
+- **Shopify, Etsy, WooCommerce, eBay, TikTok, …** The channel creates the listing and reports back; `product.external.handle` becomes the store URL and the button turns into **View on Shopify** (the page polls for it). Orders placed there flow to Printify automatically. **This is the path to actually sell**: connect a sales channel to the Printify shop in the Printify dashboard and use that shop's id as `PRINTIFY_SHOP_ID`.
+- **Custom integration (API shop).** There is no storefront, so this site acts as one: after `publish.json` it calls `publishing_succeeded.json` with `external.handle = https://<this site>/p/<id>`. The product is "listed" on `/p/<id>`, but **taking money is not built**: you would add a checkout (e.g. Stripe), then create the order with `POST /v1/shops/{shop}/orders.json` (line items by `product_id` + `variant_id`, shipping address). Printify charges the shop's payment method for production and shipping.
+- **Disconnected.** Products can be made but not published. The UI says so.
+
+Each card and product page also links **Open in Printify** (`https://printify.com/app/editor/<id>`), where the seller can adjust placement before publishing.
 
 ## Run
 ```bash
-cp .env.example .env.local   # ARCADE_API_KEY and OPENAI_API_KEY
+cp .env.example .env.local        # PRINTIFY_API_TOKEN, PRINTIFY_SHOP_ID, optional OPENAI_API_KEY
 npm install
-npx playwright install chromium   # once, for JS-rendered portfolio sites
-npm run dev                  # http://localhost:3000
+npx playwright install chromium  # once, for JS-rendered portfolio sites
+npm run dev                       # http://localhost:3000
+npm run printify:test             # one live round trip (needs the token); see below
 ```
 
+### Live test
+`npm run printify:test` uses the app's own config, variant picker and design composer against the real API: lists shops, resolves the whole curated catalog, draws a sample design, uploads it, creates one poster, reprices it from real cost, waits for mockups and fetches one, then **deletes the product** so the shop stays clean. `--item mug` picks another item, `--keep` leaves the product, `--catalog` only resolves the catalog. A no-secrets summary goes to `.printify-test/last-run.json`.
+
 ## Layout
-- `lib/arcade/`: typed client matching `https://docs.arcade.ai/openapi.json`. Sends `User-Agent: productline/1.0` and a `requestId` on every create, and retries 409, 429 and 5xx with the same body. Falls back to `mock.ts` when `ARCADE_API_KEY` is unset.
-- `lib/director.ts`, `lib/openai.ts`: the GPT plan and the rules fallback.
-- `lib/line.ts`: starts a product job and turns a finished job into a product card.
-- `lib/scrape.ts`, `lib/scrape-browser.ts`, `lib/images.ts`, `lib/palette.ts`, `lib/taste.ts`: intake, image normalization, pixel palette, and the rules read.
-- `RESEARCH.md`: API notes, categories, demo ideas and the build plan.
+- `lib/printify/`: `client.ts` (REST v1, Bearer token, `User-Agent`, retries 429/5xx, never logs the token), `mock.ts` (same paths and shapes, in memory), `config.ts` (items + markup), `catalog.ts` (resolve, cache, observed costs), `variants.ts`, `design.ts` (placed / tiled / full-bleed print files, kept under Printify's 5 MB base64 limit), `products.ts` (upload → create → reprice → card, shop info, publish), `patterns.ts` (procedural patterns for the prize wheel), `mockup.ts` (drawn mockups for mock mode, blanks, and the hero).
+- `lib/director.ts`, `lib/openai.ts`, `lib/taste.ts`: the GPT plan and the rules fallback.
+- `lib/line.ts`: makes one planned product.
+- `lib/prize/`: the prize wheel's catalog and build.
+- `lib/scrape.ts`, `lib/scrape-browser.ts`, `lib/images.ts`, `lib/palette.ts`: intake, image normalization, pixel palette.
+- `app/p/[id]`: the public product page. `app/api/blank/[key]`: drawn blanks. `app/api/shop`: shop status and priced catalog (no secrets).
+- `RESEARCH.md`: Printify API notes.
 
 The scraper blocks literal private and loopback hosts. It does not resolve DNS, so it is not a full SSRF guard for a public deployment.
 
-## Share to My Arcade
+**Print quality.** Intake normalizes images to 1024px. That is plenty for stickers, mugs and tiled patterns, and soft for a 24×36 poster. Printify may reject very low-resolution placements ("Image has low quality", code 8203). For large prints, upload high-resolution originals.
 
-Share something you love — a photo, a screenshot, an Instagram, X, or Pinterest post, or any page — and a priced product appears in your Arcade account. Nothing else is required. The share is accepted at once. The photo is a **style reference** (color, texture, mood). Arcade designs an original.
+**Rights.** The shared or scraped image is printed as-is. Only publish work you made or have the rights to sell.
 
-The landing page links here. `/share` is the one action. `/shared` is **My Arcade**, newest first, with the surprise on each card.
+## Share to My Shop
 
-**Surprise.** If you send no prompt and no category, the share is a surprise. After the image is in hand, a category is picked from live `categories/list` (print and jewelry). The last three picks are skipped while anything else is left. The pick is weighted toward categories that suit the picture: wide frames lean to placemats, towels, and scarves; square frames to pillows, napkins, and lampshades; tall frames to scarves and pendants; vivid or dark palettes toward jewelry and scarves; muted palettes toward linen goods. The prompt written for it is “An original [category] inspired by the colors, texture and mood of this reference”. When it is ready the card says **Your surprise: a silk scarf, $185**.
+Share something — a photo, a screenshot, an Instagram, X, or Pinterest post, or any page — and a priced product appears in your Printify shop. The share is accepted at once.
 
-**Jewelry.** A jewelry category uses `patterns/create` with that `categoryId` only. No `referenceIds`, `colors`, or `modelId`. The palette and mood are written into the prompt instead. The job returns the product. `products/create` is not called.
+`/share` is the one action. `/shared` is **My Shop**, newest first, with the surprise on each card.
 
-**Print.** A print category still uploads the image as a reference, then `patterns/create` with `referenceIds` and the prompt (no `categoryId` on that call), then `categories/get` with `selections: {}` and `products/create` with the complete selections (and a center crop when the aspect ratios differ).
+**Surprise.** With no prompt and no product chosen, the share is a surprise. After the image is in hand, an item is picked from the curated catalog, skipping the last three picks, weighted toward what suits the picture: wide frames lean to mugs and totes, square to pillows, stickers and totes, tall to posters and phone cases; vivid or dark palettes to stickers, phone cases and tees; muted palettes to pillows, posters and mugs. When it is ready the card says **Your surprise: a pillow, $24**.
+
+**Steering.** A prompt that names a product ("a mug") picks it. "pattern" / "repeat" tiles the image, "edge to edge" / "full bleed" covers, "framed" / "gallery" places it with a margin.
 
 **Links.** A post or page URL is stored and answered immediately. The server then reads `og:image` or `twitter:image`, and if neither is there, the largest `<img>`. A URL that is already an image is used as itself.
 
-**Pipeline.** `POST /api/share` takes a multipart image, or JSON `{ url | imageUrl | text, prompt?, categoryId? }`. Prompt and category are optional. It returns a `shareId` immediately (`202`, step `uploading`). Generation takes one to two minutes, so the work is a state machine (`uploading` → `designing` → `building` → `ready`, or `failed`; jewelry skips the separate product build) advanced by `GET /api/share/[id]`. The page can stay open and watch. The server also keeps polling for about half a minute after the POST.
+**Pipeline.** `POST /api/share` takes a multipart image, or JSON `{ url | imageUrl | text, prompt?, categoryId? }` (`categoryId` is an item key such as `pillow`). It returns a `shareId` immediately (`202`, step `uploading`). The work is a resumable state machine advanced by `GET /api/share/[id]`: `uploading` (read the image, pick the item, compose and upload the print file) → `designing` (create the product and price it from real cost) → `building` (wait for mockups) → `ready`, or `failed`. The server also keeps advancing for about half a minute after the POST.
 
-`products/get` does not include a product page URL. **Open in Arcade** goes to [Arcade Studio](https://studio.arcade.ai), where the account’s products live. If a response ever includes an `https://arcade.ai` product URL, that is used instead.
+`GET /api/categories` lists the curated items with prices. The Printify token stays on the server. Chrome extension origins are allowed by CORS. If `SHARE_TOKEN` is set, `/api/share` requires `X-Share-Token`. The system share sheet cannot send that header, so `/api/share-target` stays open.
 
-`GET /api/categories` proxies `categories/list`. The Arcade key stays on the server. Sends `User-Agent: productline/1.0`. A `409` retries the same `requestId` (and, for a consumed `references/createUpload`, uploads once more under a new id). A `412` stops and shows Arcade’s message. A `429` waits for `Retry-After`. Chrome extension origins (`chrome-extension://`) are allowed by CORS. If `SHARE_TOKEN` is set, `/api/share` requires `X-Share-Token`. The system share sheet cannot send that header, so `/api/share-target` stays open.
-
-Shares are stored in Vercel KV / Upstash when `KV_REST_API_URL` + `KV_REST_API_TOKEN` (or `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN`) are set, otherwise as JSON in Vercel Blob when `BLOB_READ_WRITE_TOKEN` is set, otherwise in memory. The in-memory store is called out in the UI: it disappears when the process restarts. Without `ARCADE_API_KEY`, `lib/arcade/mock.ts` runs the same steps and returns a priced mock product. The mock refuses `products/create` for jewelry, and refuses references on a jewelry `patterns/create`.
+Shares are stored in Vercel KV / Upstash when `KV_REST_API_URL` + `KV_REST_API_TOKEN` (or `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN`) are set, otherwise as JSON in Vercel Blob when `BLOB_READ_WRITE_TOKEN` is set, otherwise in memory (called out in the UI).
 
 ### Chrome extension
 
-Unpacked install:
+1. Open `chrome://extensions`, turn on **Developer mode**, **Load unpacked**, and choose `extension/`.
+2. The default server is `https://productline.vercel.app`. Right-click the toolbar icon → **Customize…** → **Backend** to point it at `http://localhost:3000` or to set `X-Share-Token`. There is no Printify token in the extension.
 
-1. Open `chrome://extensions`.
-2. Turn on **Developer mode**.
-3. **Load unpacked** and choose the `extension` folder in this repo.
-4. The default server is `https://productline.vercel.app`. Right-click the toolbar icon and choose **Customize…**, then **Backend**, to point it at a local `http://localhost:3000` or to set `X-Share-Token`. There is no Arcade key in the extension.
-
-**Save to My Arcade** is the action. It is on the context menu for an image, a page, and a link. The toolbar button saves the current tab’s main image (`og:image`, otherwise the largest image), or a capture of the visible tab when it cannot read one. A small notice says “Saved to My Arcade. Your surprise is being made.” The badge counts jobs still running. When the product is ready, a desktop notification names the surprise and the price. Clicking it opens `/shared`. Prompt and category sit under **Customize**.
+**Save to My Shop** is on the context menu for an image, a page, and a link. The toolbar button saves the tab's main image, or a capture of the visible tab. The badge counts products still being made; a notification names the surprise and price when it is ready.
 
 ### Install the PWA
 
-`/share` registers `public/sw.js` and ships `public/manifest.json` with a `share_target` (POST multipart, `title`, `text`, `url`, and `image/*`, action `/api/share-target`). The installed name is **My Arcade**.
+`/share` registers `public/sw.js` and ships `public/manifest.json` with a `share_target` (POST multipart, action `/api/share-target`). The installed name is **My Shop**.
 
-- **Android (Chrome).** Open `/share`, tap **Install** when the banner appears (or the browser menu → Install app). Then share a photo or a post from another app and choose My Arcade. You get the confirmation and can leave. The product shows up in My Arcade.
-- **iOS (Safari).** Open `/share`, tap Share, then **Add to Home Screen**. iOS does not deliver web share targets to installed PWAs the way Android does, so from the home-screen app you paste the post link or pick a photo and tap **Save to My Arcade**. A native share extension is sketched below and is not part of this repo.
+- **Android (Chrome).** Open `/share`, install, then share a photo or post from another app and choose My Shop.
+- **iOS (Safari).** Add to Home Screen. iOS does not deliver web share targets to installed PWAs, so paste the link or pick a photo in the app. A native Share Extension that POSTs to `/api/share` would close that gap; it is not in this repo.
 
-The service worker saves the share (file, url, or text) and opens `/share?saved=…` with “Saved to My Arcade. Your surprise is being made.” If the worker is not active yet, `/api/share-target` does the same save and redirects there.
+Full demo script: [DEMO-SHARE.md](DEMO-SHARE.md).
 
-### Native iOS share extension (not built)
+## Prize wheel (`/arcade`)
 
-A shipping iOS app would add a Share Extension target that accepts images, URLs, and text. It would POST that payload to `/api/share` with no prompt and return. Opening the installed PWA via a universal link (`https://productline.vercel.app/shared`) is the lighter version of the same handoff. That target is out of scope here.
+A Three.js prize cabinet. Pick **Under $20** or **Under $50**, then spin three wheels: the **item** (curated Printify items whose retail, cost + markup, is under the tier), the **style** (12 procedural pattern styles: Bauhaus Blocks, Memphis Confetti, Terrazzo, Rainbow Arches, …), and the **color** (8 palettes). The server draws the pattern in that palette at the item's print-area size (`lib/printify/patterns.ts`; tees get a round badge instead of a full panel), uploads it, creates the product, and the cabinet reveals Printify's mockup and price with a link to the product page. Under $20 today: sticker, mug, poster, tee, phone case. Under $50: all seven.
 
-### The demo
-
-Full script: [DEMO-SHARE.md](DEMO-SHARE.md).
-
-1. On a phone, open an Instagram post.
-2. Tap Share, then **My Arcade**.
-3. You are done. A surprise priced product appears in your Arcade account.
-
-### Env
+## Env
 
 ```
-ARCADE_API_KEY=        # unset = mock Arcade, which still walks the whole share flow
+PRINTIFY_API_TOKEN=    # unset = mock Printify, which still walks every flow
+PRINTIFY_SHOP_ID=      # the shop products are created in
+OPENAI_API_KEY=        # optional creative director
 SHARE_TOKEN=           # optional; clients send it as X-Share-Token
 KV_REST_API_URL=       # or UPSTASH_REDIS_REST_URL
 KV_REST_API_TOKEN=     # or UPSTASH_REDIS_REST_TOKEN
 BLOB_READ_WRITE_TOKEN= # used only when KV is unset
-MOCK_JOB_DELAY_MS=600
+MOCK_JOB_DELAY_MS=400
 ```
+
+The landing hero tiles are drawn by `npm run hero` from the wheel's styles. Swap them for real Printify mockups once the shop has products you like.

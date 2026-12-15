@@ -1,36 +1,42 @@
-# productline: Arcade Hackathon Research (Oct 10, 2026)
+# productline: Printify API notes
 
-## Arcade API (https://platform.arcade.ai/v1). Every call is a POST with JSON and `Authorization: Bearer $ARCADE_API_KEY`
-- Send `User-Agent: productline/1.0`. Every create call takes a `requestId` (idempotency key).
-- Long-running work returns `{jobId, kind: pattern|product|download, status: running|succeeded|failed, result, error}`. Poll `jobs/get {jobId}` every 2-3 s. Generation takes 1-2 minutes.
-- **Patterns**: `patterns/create {requestId, prompt(<=1000), referenceIds(<=3), modelId?, colors?, categoryId?}` returns result.patternId. If `categoryId` is passed, the same job also builds the product (result.productId). Print: Arcade picks the options. Jewelry: the design is made for that category, and you must not send modelId, referenceIds, or colors. Also `patterns/get` (image URLs are short-lived, so re-fetch) and `patterns/list`.
-- **Refine** (print only): edit (text instruction), edit region (mask), color clusters, recolor, crop, make seamless, extend pattern, extend scene, fix deformities.
-- **References**: `references/upload-url` (PUT the file) then `references/create`, then pass up to 3 referenceIds to patterns/create. **This is the key to "your portfolio becomes the brand."**
-- **Models**: `models/list` (Arcade Canon curated and artist-trained models).
-- **Categories**: `categories/list` returns `{categoryId, name, imageUrl, world: print|jewelry}`. `categories/get {categoryId, selections}` returns the options, with `available` on each value, a complete `selections` object with defaults filled in, and `canManufacture`. Build up a partial request, then pass the *complete returned* selections to products/create.
-- **Products**: `products/create {requestId, patternId, categoryId, selections}` returns a job and then result.productId. Jewelry is refused here. `products/get {productId, quantity?}` returns images, maker, and price.
-- **Checkout**: `checkouts/create {requestId, lines:[{productId, quantity}], dropShip}` returns checkoutUrl. **quantity 1 requires `dropShip: true`** unless there's a subscription. `orders/get {checkoutId|orderId}` returns 404 until paid. Also orders/list.
-- `feedback/send` exists too.
+Source: https://developers.printify.com/ (REST v1). Read Dec 2026.
 
-## Categories
-IDs and options can only be fetched at runtime with a key. Public sources show the following.
-- **print**: scarves (silk), pillows (with piping and tassels), table linens and napkins (cotton or linen, 20x20 and similar), lampshades, bedding, rugs, plus newer home goods and ceramics. Options cover fabric, size, and finishing such as hand-rolled hems.
-- **jewelry** (Arcade's original world): rings, earrings, necklaces, pendants, chain belts. Gold and other metals, custom size and texture.
-- TODO with a key: dump `categories/list` and `categories/get` into `data/categories.json`.
+## Basics
+- Base `https://api.printify.com/v1`. `Authorization: Bearer <token>` and a **`User-Agent` on every request** (we send `Productline/1.0 (+printify)`). JSON bodies.
+- Personal access tokens come from printify.com → My profile → Connections. They are shown once and expire after a year.
+- Limits: 600 requests/minute per account; `/v1/catalog/*` shares 100/minute; `publish.json` is 200 per 30 minutes. Keep errors under 5% of requests. 429 → back off.
+- Money is integer **cents** (`price`, `cost`).
+- Errors look like `{"status":"error","code":8203,"message":"Validation failed.","errors":{"reason":"Image has low quality","code":8203}}`; print-area errors as `{"error": "...", "request_id": "..."}`; catalog 404 as `{"title","status"}`.
 
-## Likely demo features
-Arcade Canon curated and artist-trained models, reference-image generation, the refine suite (seamless, recolor, extend), jewelry built in one call, guaranteed instant pricing, drop-ship of a single unit, the Shopify app, and "Match My Room." Arcade's own example idea is "portfolio into branded product line," which is what we're building.
+## Shops
+- `GET /shops.json` → `[{id, title, sales_channel}]`. `sales_channel` is `shopify`, `etsy`, `woocommerce`, `ebay`, `tiktok`, `custom_integration`, … or `disconnected`.
 
-## Creative uses (Arcade + Claude + Fal)
-1. **Taste DNA**: Claude vision reads the portfolio and returns palette hexes, motifs, and voice. The palette goes in as `colors`, the top 3 portfolio images go in as `referenceIds`, and recolor and color-clusters lock the line to the brand palette.
-2. **One prompt, a whole collection**: a single motif turned into seamless repeat patterns, then scarf, pillow, napkins, and lampshade, plus a jewelry piece built from the motif.
-3. **Fal media**: a Flux lifestyle scene per product, a Kling or Veo 15-second "brand film" for the storefront hero, and a generated logo and wordmark.
-4. Claude writes the product names and copy in the artist's voice. Price comes from products/get, with a margin slider.
-5. Stretch: a Chrome extension. Right-click any image and choose "make a product line."
+## Catalog
+- `GET /catalog/blueprints.json` → `[{id, title, description, brand, model, images[]}]` (images are blank product photos; we show them before a product is made).
+- `GET /catalog/blueprints/{bp}/print_providers.json` → `[{id, title, decoration_methods, production_time}]`.
+- `GET /catalog/blueprints/{bp}/print_providers/{pp}/variants.json` → `{id, title, variants: [{id, title, options: {color, size}, placeholders: [{position, width, height}]}]}`. In stock only by default (`show-out-of-stock=1` for all).
+- **No cost in the catalog.** Variant cost appears on a product (`variants[].cost`) after creation. Shipping cost: `.../shipping.json` (`profiles[].first_item.cost`).
 
-## Build plan (Sun 10 AM to 6 PM PT)
-- 10-11: confirm the key, dump categories, smoke-test the full pipeline.
-- 11-1: scrape (cheerio, og images, img tags, text), upload references, run the Claude taste profile.
-- 1-3: generation fan-out (3 patterns x 4 print categories + 1 jewelry), job-progress UI.
-- 3-5: storefront (brand header, Fal hero, product grid, PDPs), one live checkout with dropShip.
-- 5-6: rehearse the demo on giveideaslife.com. Keep a cached fallback run.
+## Uploads
+- `POST /uploads/images.json` with `{file_name, contents: <base64>}` or `{file_name, url}` → `{id, preview_url, width, height, size, mime_type}`. Base64 above 5 MB is discouraged (and will be dropped), so print files are kept under ~4.6 MB. PNG and JPEG.
+
+## Products
+- `POST /shops/{shop}/products.json` with `title`, `description` (HTML), `blueprint_id`, `print_provider_id`, `variants: [{id, price, is_enabled}]`, `print_areas: [{variant_ids, placeholders: [{position, images: [{id, x, y, scale, angle}]}]}]`, optional `tags`.
+  - `x`, `y` are 0–1 with 0.5/0.5 the center. `scale: 1` fills the placeholder **width**. To cover the height too: `scale = max(1, (ph × iw) / (pw × ih))`; to fit inside: `min(1, …)`.
+  - Images also accept `pattern: {spacing_x, spacing_y, angle, offset}` for Printify-side tiling; we tile with sharp instead, so the flat file is exactly what prints.
+- Response: `id`, `variants[]` (`cost`, `price`, `is_enabled`, `is_default`), `images[]` (`src`, `variant_ids`, `position`, `is_default`) = the **mockups**, `print_areas`, `external` (after publishing), `is_locked`.
+- `src` can be empty on create/update/list responses; single-product `GET` always carries it. We GET after create.
+- `PUT /shops/{shop}/products/{id}.json` updates; when sending `variants`, send all of them. `DELETE` returns `{}` (409 while syncing).
+
+## Publishing
+- `POST .../products/{id}/publish.json` with booleans `{title, description, images, variants, tags, keyFeatures, shipping_template}`. Fails with 400 if the shop has no sales channel.
+- Custom integrations confirm with `POST .../publishing_succeeded.json {external: {id, handle}}` (or `publishing_failed.json {reason}`). Until then the product is locked (up to an hour). `handle` is the public listing URL; for Productline that is `/p/<id>`.
+- There is no public Printify product page. The only public link is `external.handle` from the sales channel.
+
+## Orders (not built)
+- `POST /shops/{shop}/orders.json` with `external_id`, `line_items: [{product_id, variant_id, quantity}]`, `shipping_method` (1 standard … 4 economy), `address_to`. New shops auto-approve orders after 24h; production is charged to the shop. This is what a custom checkout would call after taking payment.
+
+## Curation choices
+- Seven items that print well from a single image and span price tiers: poster, mug, tee, all-over tote, pillow, phone case, sticker. See `lib/printify/config.ts` for pins, providers, variant picks, layouts and cost estimates.
+- Layouts: **placed** (gallery margin on a palette color; apparel on transparent), **tiled** (half-drop repeat with air between tiles), **full-bleed** (attention-cropped cover).
