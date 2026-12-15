@@ -1,22 +1,22 @@
 const CHIPS = [
-  { label: "Pillow", prompt: "What would this look like as a pillow?", match: /pillow/i },
-  { label: "Scarf", prompt: "What would this look like as a silk scarf?", match: /scarf/i },
-  { label: "Napkins", prompt: "What would this look like as dinner napkins?", match: /napkin/i },
-  { label: "Placemat", prompt: "What would this look like as a placemat?", match: /placemat|place mat|table linen/i },
-  { label: "Ring", prompt: "What would this look like as a ring?", match: /\bring/i },
+  { label: "Pillow", prompt: "A pillow, as an all-over pattern", match: /pillow/i },
+  { label: "Poster", prompt: "A poster, framed with a margin", match: /poster/i },
+  { label: "Mug", prompt: "A mug with this as a repeat", match: /mug/i },
+  { label: "Tote", prompt: "A tote, as an all-over pattern", match: /tote/i },
+  { label: "Sticker", prompt: "A sticker, edge to edge", match: /sticker/i },
 ];
 
 const BEATS = [
-  { step: "uploading", label: "Reference" },
-  { step: "designing", label: "Design" },
-  { step: "building", label: "Product" },
+  { step: "uploading", label: "Print file" },
+  { step: "designing", label: "Product" },
+  { step: "building", label: "Mockups" },
 ];
 
 const COPY = {
-  uploading: "Saving your photo as a style reference.",
-  designing: "Designing an original, inspired by your share.",
-  building: "Building a real product and reading its price.",
-  ready: "It’s in your Arcade account.",
+  uploading: "Laying out your photo as a print file.",
+  designing: "Making a real product in your Printify shop.",
+  building: "Waiting for Printify’s mockups and the price.",
+  ready: "It’s in your Printify shop.",
   failed: "Something stopped the make.",
 };
 
@@ -92,7 +92,7 @@ async function loadCategories() {
   const select = $("category");
   const current = select.value;
   select.replaceChildren(new Option("Surprise me", ""));
-  categories.forEach((item) => select.append(new Option(item.world === "jewelry" ? `${item.name} · jewelry` : item.name, item.categoryId)));
+  categories.forEach((item) => select.append(new Option(item.price ? `${item.name} · about $${item.price}` : item.name, item.categoryId)));
   select.value = [...select.options].some((option) => option.value === current) ? current : "";
 }
 
@@ -266,8 +266,8 @@ function showShare(data) {
     $("title").textContent = reveal ? "" : (data.title || data.categoryName || "Your product");
     $("price").textContent = reveal ? "" : price(data.price);
     $("product").src = data.imageUrl || "";
-    $("product").alt = data.title || "The Arcade product";
-    $("open").href = data.arcadeUrl || "https://studio.arcade.ai";
+    $("product").alt = data.title || "The product";
+    $("open").href = new URL(data.productUrl || "/shared", backend()).href;
   }
 }
 

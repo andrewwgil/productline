@@ -1,7 +1,7 @@
-if (!window.__arcadeRegion) {
-  window.__arcadeRegion = true;
+if (!window.__productlineRegion) {
+  window.__productlineRegion = true;
   const root = document.createElement("div");
-  root.setAttribute("data-arcade-region", "");
+  root.setAttribute("data-productline-region", "");
   const shade = "rgba(20,23,22,.45)";
   root.style.cssText = "position:fixed;inset:0;z-index:2147483646;cursor:crosshair;";
   const box = document.createElement("div");
@@ -52,7 +52,7 @@ if (!window.__arcadeRegion) {
     window.removeEventListener("mousemove", move, true);
     window.removeEventListener("mouseup", finish, true);
     window.removeEventListener("keydown", onKey, true);
-    delete window.__arcadeRegion;
+    delete window.__productlineRegion;
   }
   root.addEventListener("mousedown", onDown);
   window.addEventListener("mousemove", move, true);

@@ -1,5 +1,3 @@
-import type { World } from "@/lib/arcade";
-
 export type ShareStep = "uploading" | "designing" | "building" | "ready" | "failed";
 
 export interface SharePrice {
@@ -7,49 +5,46 @@ export interface SharePrice {
   currency: string | null;
 }
 
-/** One share, from the incoming image through a priced Arcade product. */
+/** One share, from the incoming image through a priced Printify product. */
 export interface ShareRecord {
   id: string;
   createdAt: string;
   updatedAt: string;
   step: ShareStep;
   visited: ShareStep[];
-  /** Empty until a surprise category is chosen. */
+  /** What the person typed, if anything. Used to pick the item and the layout. */
   prompt: string;
-  /** No prompt and no category: Arcade picks, and the reveal names it. */
+  /** No prompt and no item: the server picks, and the reveal names it. */
   surprise: boolean;
-  world: World | null;
+  /** A curated item key from lib/printify/config.ts, e.g. "pillow". */
   categoryId: string | null;
   categoryName: string | null;
   /** Page or post that was shared, when the image came from a link. */
   sourceUrl?: string;
   /** Host of this app, so a same-server fixture can be fetched. Other private hosts stay blocked. */
   allowHost?: string;
-  /** Small JPEG data URL for the gallery. The shared image is a style reference, not the product. */
+  /** Small JPEG data URL for the gallery. */
   sourceThumb: string;
-  /** JPEG bytes, kept only until the Arcade reference exists (print) or the prompt is written (jewelry). */
+  /** JPEG bytes, kept only until the print file is uploaded to Printify. */
   imageBase64?: string;
   width?: number;
   height?: number;
   palette?: string[];
   mood?: string;
-  /** "Your surprise: a silk scarf, $185" once a surprise is priced. */
+  layout?: "placed" | "tiled" | "full-bleed";
+  /** "Your surprise: a pillow, $32" once a surprise is priced. */
   reveal?: string;
-  referenceId?: string;
-  uploadRequestId?: string;
-  refRequestId?: string;
-  patternRequestId?: string;
-  patternJobId?: string;
-  patternId?: string;
-  productRequestId?: string;
-  productJobId?: string;
+  uploadId?: string;
+  designWidth?: number;
+  designHeight?: number;
   productId?: string;
   productImage?: string;
   price?: SharePrice | null;
   title?: string;
   maker?: string | null;
   selectionLabel?: string;
-  arcadeUrl?: string;
+  productUrl?: string;
+  printifyUrl?: string | null;
   imageFetchedAt?: string;
   error?: string;
   warning?: string;
@@ -73,7 +68,6 @@ export interface ShareView {
   step: ShareStep;
   prompt: string;
   surprise: boolean;
-  world: World | null;
   reveal: string | null;
   sourceUrl: string | null;
   categoryId: string | null;
@@ -85,7 +79,10 @@ export interface ShareView {
   productId: string | null;
   imageUrl: string | null;
   price: SharePrice | null;
-  arcadeUrl: string | null;
+  /** This site's page for the product. */
+  productUrl: string | null;
+  /** The product in the Printify editor, live mode only. */
+  printifyUrl: string | null;
   error: string | null;
   warning: string | null;
   visited: ShareStep[];

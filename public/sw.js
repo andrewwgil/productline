@@ -1,5 +1,5 @@
-/* Share to My Arcade. A share-target POST is saved immediately, then the confirmation opens. */
-const CACHE = "share-to-my-arcade-v1";
+/* Share to My Shop. A share-target POST is saved immediately, then the confirmation opens. */
+const CACHE = "share-to-my-shop-v1";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());

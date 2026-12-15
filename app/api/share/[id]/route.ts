@@ -9,7 +9,7 @@ export function OPTIONS(req: Request) {
   return options(req);
 }
 
-/** Advances the share one step and returns its status. Poll this while Arcade designs. */
+/** Advances the share one step and returns its status. Poll this while the product is made. */
 export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const denied = authorize(req);
   if (denied) return denied;

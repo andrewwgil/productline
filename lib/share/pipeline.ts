@@ -1,9 +1,9 @@
-import { ArcadeError, call, getJob, getPattern, getProduct, isArcadeMock, listCategories, rid, startPattern, uploadReferenceImage, type CategoryDetail, type Job, type World } from "@/lib/arcade";
-import { ARCADE_LIBRARY_URL, arcadeLink, chooseCategory, cropFit, inspiredPrompt, targetRatio, type PatternFit } from "./choose";
+import { PrintifyError, createFromUpload, isPrintifyMock, readyCard, shopItem, shopItems, uploadDesign } from "@/lib/printify";
+import { chooseItem, layoutFromPrompt } from "./choose";
 import { bytesFromImageUrl, prepareShareImage, type PreparedShare } from "./image";
 import { findPageUrl, resolveMainImage } from "./resolve";
 import { listShares, loadShare, persistence, recentSurpriseIds, rememberShare, rememberSurprise, saveShare } from "./store";
-import { autoPrompt, pickSurprise, revealLine } from "./surprise";
+import { pickSurprise, revealLine } from "./surprise";
 import { money } from "./money";
 import type { ShareRecord, ShareStep, ShareView } from "./types";
 
@@ -27,7 +27,6 @@ export function present(record: ShareRecord): ShareView {
     step: record.step,
     prompt: record.prompt,
     surprise: Boolean(record.surprise),
-    world: record.world ?? null,
     reveal: record.reveal ?? null,
     sourceUrl: record.sourceUrl ?? null,
     categoryId: record.categoryId,
@@ -39,7 +38,8 @@ export function present(record: ShareRecord): ShareView {
     productId: record.productId ?? null,
     imageUrl: record.productImage ?? null,
     price: record.price ? { amount: record.price.amount, currency: record.price.currency } : null,
-    arcadeUrl: record.step === "ready" ? (record.arcadeUrl || ARCADE_LIBRARY_URL) : null,
+    productUrl: record.step === "ready" ? (record.productUrl ?? null) : null,
+    printifyUrl: record.step === "ready" ? (record.printifyUrl ?? null) : null,
     error: record.error ?? null,
     warning: record.warning ?? null,
     visited: record.visited,
@@ -76,7 +76,6 @@ function blank(input: {
     visited: ["uploading"],
     prompt: input.prompt,
     surprise: input.surprise,
-    world: null,
     categoryId: input.categoryId,
     categoryName: null,
     sourceUrl: input.sourceUrl,
@@ -180,15 +179,15 @@ export async function createShareFromRequest(req: Request) {
   });
 }
 
-/** Poll Arcade for about a minute. Later GETs resume the same share. */
+/** Advance for about half a minute in the background. Later GETs resume the same share. */
 export async function followShare(id: string, left = 8) {
   const record = await tick(id);
   if (!record || !WORKING.has(record.step) || left <= 0) return;
-  await new Promise((resolve) => setTimeout(resolve, isArcadeMock() ? 700 : 4000));
+  await new Promise((resolve) => setTimeout(resolve, isPrintifyMock() ? 500 : 2500));
   await followShare(id, left - 1);
 }
 
-/** One step of the pipeline. Safe to call again: request ids are reused, and a lock skips overlapping runs. */
+/** One step of the pipeline. Safe to call again: each step records its result, and a lock skips overlapping runs. */
 export function tick(id: string): Promise<ShareRecord | null> {
   const existing = inflight.get(id);
   if (existing) return existing;
@@ -227,7 +226,7 @@ async function advance(id: string): Promise<ShareRecord | null> {
 }
 
 async function ensureImage(record: ShareRecord) {
-  if (record.imageBase64) return;
+  if (record.imageBase64 || record.uploadId) return;
   if (!record.sourceUrl) throw new Error("The share has no image. Share it again.");
   const bytes = await resolveMainImage(record.sourceUrl, record.allowHost);
   const prepared = await prepareShareImage(bytes);
@@ -240,211 +239,112 @@ async function ensureImage(record: ShareRecord) {
   await saveShare(record);
 }
 
-/** Surprise pick, or the category the person named. Jewelry never receives a reference. */
+/** Surprise pick, or the item the person named or asked for. */
 async function ensureIntent(record: ShareRecord) {
-  if (record.world) return;
-  const categories = await listCategories();
+  if (record.categoryName && record.layout) return;
+  const items = await shopItems();
   const cue = { width: record.width ?? 0, height: record.height ?? 0, palette: record.palette ?? [], mood: record.mood ?? "" };
-  if (record.surprise && !record.categoryId) {
-    const picked = pickSurprise(categories, await recentSurpriseIds(), cue);
-    record.categoryId = picked.categoryId;
-    record.categoryName = picked.name;
-    record.world = picked.world;
-    record.prompt = autoPrompt(picked.name, cue, picked.world === "jewelry");
-    await rememberSurprise(picked.categoryId);
-    await saveShare(record);
-    return;
-  }
-  if (record.categoryId) {
-    const chosen = chooseCategory(categories, record.prompt, record.categoryId);
-    record.categoryId = chosen.categoryId;
-    record.categoryName = chosen.name;
-    record.world = chosen.world;
-    if (!record.prompt.trim()) record.prompt = autoPrompt(chosen.name, cue, chosen.world === "jewelry");
-    await saveShare(record);
-    return;
-  }
-  const chosen = chooseCategory(categories, record.prompt);
-  record.world = chosen.world;
-  record.categoryName = chosen.name;
-  if (chosen.world === "jewelry") record.categoryId = chosen.categoryId;
-  else if (!record.categoryId) record.categoryId = chosen.categoryId;
+  const item = record.surprise && !record.categoryId
+    ? pickSurprise(items, await recentSurpriseIds(), cue)
+    : chooseItem(items, record.prompt, record.categoryId);
+  if (record.surprise && !record.categoryId) await rememberSurprise(item.key);
+  record.categoryId = item.key;
+  record.categoryName = item.name;
+  record.layout = layoutFromPrompt(record.prompt, item);
   await saveShare(record);
 }
 
+const titleCase = (value: string) => value.replace(/\b\w/g, (c) => c.toUpperCase());
+
+/** "Red and Orange Square Pillow", from the share's colors. */
+function shareTitle(record: ShareRecord) {
+  const hues = (record.mood ?? "").split(",").map((part) => part.trim()).find((part) => / and |^(red|orange|yellow|green|teal|blue|purple|pink|brown)$/.test(part));
+  return [hues ? titleCase(hues) : "", record.categoryName ?? "Product"].filter(Boolean).join(" ");
+}
+
+/** uploading: read the image, pick the item, compose the print file, and upload it to Printify. */
 async function uploadAndStart(record: ShareRecord) {
   await ensureImage(record);
   await ensureIntent(record);
-  if (record.world === "jewelry") {
-    await startJewelry(record);
-    return;
-  }
-  if (!record.referenceId) {
-    if (!record.imageBase64) throw new Error("The reference image is missing. Share it again.");
-    const bytes = Buffer.from(record.imageBase64, "base64");
-    if (!record.uploadRequestId) record.uploadRequestId = rid("upl");
-    if (!record.refRequestId) record.refRequestId = rid("ref");
-    await saveShare(record);
-    try {
-      record.referenceId = await uploadReferenceImage(bytes, "image/jpeg", { upload: record.uploadRequestId, create: record.refRequestId });
-    } catch (err) {
-      if (!(err instanceof ArcadeError) || err.status !== 409) throw err;
-      record.uploadRequestId = rid("upl");
-      record.refRequestId = rid("ref");
-      await saveShare(record);
-      record.referenceId = await uploadReferenceImage(bytes, "image/jpeg", { upload: record.uploadRequestId, create: record.refRequestId });
-    }
+  if (!record.uploadId) {
+    if (!record.imageBase64) throw new Error("The shared image is missing. Share it again.");
+    const uploaded = await uploadDesign({
+      itemKey: record.categoryId!,
+      source: Buffer.from(record.imageBase64, "base64"),
+      layout: record.layout,
+      background: lightest(record.palette ?? []),
+      title: shareTitle(record),
+    });
+    record.uploadId = uploaded.uploadId;
+    record.designWidth = uploaded.width;
+    record.designHeight = uploaded.height;
     record.imageBase64 = undefined;
   }
-  if (!record.patternRequestId) record.patternRequestId = rid("pat");
-  await saveShare(record);
-  if (!record.patternJobId) {
-    const job = await startPattern({
-      prompt: inspiredPrompt(record.prompt),
-      world: "print",
-      referenceIds: [record.referenceId!],
-      requestId: record.patternRequestId,
-    });
-    record.patternJobId = job.jobId;
-  }
   move(record, "designing");
   record.retries = 0;
 }
 
-async function startJewelry(record: ShareRecord) {
-  if (!record.categoryId) throw new Error("Jewelry needs a category.");
-  if (!record.patternRequestId) record.patternRequestId = rid("pat");
-  record.imageBase64 = undefined;
-  await saveShare(record);
-  if (!record.patternJobId) {
-    const job = await startPattern({
-      prompt: inspiredPrompt(record.prompt),
-      world: "jewelry",
-      categoryId: record.categoryId,
-      requestId: record.patternRequestId,
-    });
-    record.patternJobId = job.jobId;
-  }
-  move(record, "designing");
-  record.retries = 0;
-}
-
+/** designing: create the product around the upload and price it from Printify's real costs. */
 async function design(record: ShareRecord) {
-  if (!record.patternId) {
-    if (!record.patternJobId) {
-      move(record, "uploading");
-      return;
-    }
-    const job = await getJob(record.patternJobId);
-    if (job.status === "running") return;
-    if (job.status === "failed") throw new Error(job.error?.message || "Arcade could not design this.");
-    const patternId = job.result?.patternId;
-    if (!patternId) throw new Error("Arcade finished the design without a pattern.");
-    record.patternId = String(patternId);
-    if (record.world === "jewelry") {
-      await finishJewelry(record, job.result?.productId);
-      return;
-    }
-    await saveShare(record);
-  }
-  if (record.world === "jewelry") {
-    let productId = record.productId;
-    if (!productId && record.patternJobId) {
-      const job = await getJob(record.patternJobId);
-      if (job.status === "running") return;
-      if (job.status === "failed") throw new Error(job.error?.message || "Arcade could not design this.");
-      productId = job.result?.productId ? String(job.result.productId) : undefined;
-    }
-    await finishJewelry(record, productId);
+  if (!record.uploadId) {
+    move(record, "uploading");
     return;
   }
-  if (!record.productJobId) await startProduct(record);
+  if (!record.productId) {
+    const product = await createFromUpload({
+      itemKey: record.categoryId!,
+      uploadId: record.uploadId,
+      width: record.designWidth ?? 0,
+      height: record.designHeight ?? 0,
+      title: shareTitle(record),
+      description: `<p>Printed from an image shared to Productline${record.sourceUrl ? ` from ${escapeHtml(hostOf(record.sourceUrl))}` : ""}.</p>`,
+      tags: ["Productline", "Shared"],
+    });
+    record.productId = product.id;
+  }
   move(record, "building");
   record.retries = 0;
 }
 
-async function finishJewelry(record: ShareRecord, productId: unknown) {
-  const id = productId ? String(productId) : "";
-  if (!id) throw new Error("Arcade finished the jewelry design without a product.");
-  record.productId = id;
-  await fillProduct(record);
-  move(record, "ready");
-  record.retries = 0;
-  record.error = undefined;
-  record.warning = undefined;
-}
-
-async function startProduct(record: ShareRecord) {
-  const categories = await listCategories();
-  const category = chooseCategory(categories, record.prompt, record.categoryId);
-  if (category.world !== "print") throw new Error("That category is jewelry. It is designed with the pattern, not built as a print.");
-  record.categoryId = category.categoryId;
-  record.categoryName = category.name;
-  record.world = "print" satisfies World;
-  const detail = await call<CategoryDetail>("categories/get", { categoryId: category.categoryId, selections: {} });
-  if (!detail.canManufacture) throw new Error(`Arcade can't manufacture the default ${category.name} yet.`);
-  if (detail.world !== "print") throw new Error("That category is not a print product.");
-  const selections = detail.selections;
-  let fit: PatternFit | { mode: "fill" } | undefined;
-  const pattern = await getPattern(record.patternId!).catch(() => null);
-  const ratio = targetRatio(selections);
-  if (pattern?.width && pattern.height && ratio) fit = cropFit(pattern.width, pattern.height, ratio);
-  if (!record.productRequestId) record.productRequestId = rid("prd");
-  await saveShare(record);
-  try {
-    record.productJobId = (await createProduct(record, selections, fit)).jobId;
-  } catch (err) {
-    if (!(err instanceof ArcadeError) || err.status !== 400 || !/fit|aspect/i.test(err.message) || fit) throw err;
-    record.productRequestId = rid("prd");
-    await saveShare(record);
-    record.productJobId = (await createProduct(record, selections, { mode: "fill" })).jobId;
-  }
-}
-
-function createProduct(record: ShareRecord, selections: Record<string, string>, fit?: PatternFit | { mode: "fill" }) {
-  return call<Job>("products/create", {
-    requestId: record.productRequestId,
-    patternId: record.patternId,
-    categoryId: record.categoryId,
-    selections,
-    ...(fit ? { fit } : {}),
-  });
-}
-
+/** building: wait for the mockups, then read the price and the images. */
 async function build(record: ShareRecord) {
-  if (!record.productJobId) {
+  if (!record.productId) {
     move(record, "designing");
     return;
   }
-  const job = await getJob(record.productJobId);
-  if (job.status === "running") return;
-  if (job.status === "failed") throw new Error(job.error?.message || "Arcade could not build this product.");
-  const productId = job.result?.productId;
-  if (!productId) throw new Error("Arcade finished without a product.");
-  record.productId = String(productId);
-  await fillProduct(record);
+  const ready = await fillProduct(record);
+  if (!ready) {
+    record.retries = (record.retries ?? 0) + 1;
+    if (record.retries < 10) return;
+    record.warning = "Printify has not attached mockups yet. They will appear on the product page.";
+  }
   move(record, "ready");
   record.retries = 0;
   record.error = undefined;
-  record.warning = undefined;
 }
 
-async function fillProduct(record: ShareRecord) {
-  if (!record.productId) return;
-  const product = await getProduct(record.productId);
-  record.productImage = product.imageUrl || product.images?.[0]?.url || record.productImage;
-  record.price = product.unitPrice ? { amount: product.unitPrice.amount, currency: product.unitPrice.currency } : null;
-  record.title = product.title;
-  record.maker = product.maker?.name ?? null;
-  record.selectionLabel = product.selectionLabel;
-  record.arcadeUrl = arcadeLink(product);
+async function fillProduct(record: ShareRecord): Promise<boolean> {
+  if (!record.productId) return false;
+  const card = await readyCard(record.productId);
+  if (!card) return false;
+  record.productImage = card.imageUrl || record.productImage;
+  record.price = card.price ? { amount: String(card.price.amount), currency: card.price.currency } : null;
+  record.title = card.title;
+  record.maker = card.maker;
+  record.selectionLabel = card.specs?.find((spec) => /option/i.test(spec.label))?.value;
+  record.productUrl = card.productUrl;
+  record.printifyUrl = card.printifyUrl;
   record.imageFetchedAt = new Date().toISOString();
-  if (!record.categoryName) record.categoryName = product.title;
-  if (record.surprise && record.categoryName) record.reveal = revealLine(record.categoryName, money(record.price));
+  if (record.surprise && record.categoryId) {
+    const item = await shopItem(record.categoryId).catch(() => null);
+    if (item) record.reveal = revealLine(item, money(record.price));
+  }
+  return true;
 }
 
+/** Printify mockups are generated lazily; re-read a ready product now and then. */
 async function refreshReady(record: ShareRecord) {
-  if (record.step !== "ready" || !record.productId || isArcadeMock()) return record;
+  if (record.step !== "ready" || !record.productId || isPrintifyMock()) return record;
   const fetched = Date.parse(record.imageFetchedAt || record.updatedAt);
   if (Date.now() - fetched < 10 * 60_000) return record;
   try {
@@ -455,14 +355,25 @@ async function refreshReady(record: ShareRecord) {
   return record;
 }
 
+function lightest(palette: string[]) {
+  const lum = (hex: string) => { const n = Number.parseInt(hex.slice(1), 16); return ((n >> 16) & 255) * 0.299 + ((n >> 8) & 255) * 0.587 + (n & 255) * 0.114; };
+  const valid = palette.filter((hex) => /^#[0-9a-f]{6}$/i.test(hex));
+  return valid.sort((a, b) => lum(b) - lum(a))[0] ?? "#f4efe6";
+}
+
+function hostOf(url: string) {
+  try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return "a link"; }
+}
+
+const escapeHtml = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
 function move(record: ShareRecord, step: ShareStep) {
   record.step = step;
   if (!record.visited.includes(step)) record.visited.push(step);
 }
 
 function explain(err: unknown): { message: string; retryable: boolean } {
-  if (err instanceof ArcadeError) {
-    if (err.status === 412) return { message: err.message, retryable: false };
+  if (err instanceof PrintifyError) {
     const retryable = err.status === 409 || err.status === 429 || err.status >= 500;
     return { message: err.message, retryable };
   }

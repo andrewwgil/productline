@@ -2,7 +2,7 @@ import Link from "next/link";
 
 const links = [
   { href: "/share", label: "Share" },
-  { href: "/shared", label: "My Arcade" },
+  { href: "/shared", label: "My Shop" },
 ];
 
 export function ShareHeader({ current }: { current: "share" | "gallery" }) {

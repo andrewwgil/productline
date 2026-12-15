@@ -1,5 +1,5 @@
-const SAVE_ID = "save-to-my-arcade";
-const CUSTOM_ID = "customize-my-arcade";
+const SAVE_ID = "save-to-my-shop";
+const CUSTOM_ID = "customize-my-shop";
 const DEFAULT_BACKEND = "https://productline.vercel.app";
 const WORKING = new Set(["uploading", "designing", "building"]);
 
@@ -10,7 +10,7 @@ function setup() {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: SAVE_ID,
-      title: "Save to My Arcade",
+      title: "Save to My Shop",
       contexts: ["image", "page", "link"],
     });
     chrome.contextMenus.create({
@@ -19,7 +19,7 @@ function setup() {
       contexts: ["image", "page", "link", "action"],
     });
   });
-  chrome.alarms.create("my-arcade-jobs", { periodInMinutes: 1 });
+  chrome.alarms.create("my-shop-jobs", { periodInMinutes: 1 });
   void resume();
 }
 
@@ -39,7 +39,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 chrome.action.onClicked.addListener((tab) => { void saveTab(tab); });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === "my-arcade-jobs") void resume();
+  if (alarm.name === "my-shop-jobs") void resume();
 });
 
 chrome.notifications.onClicked.addListener(async (id) => {
@@ -155,7 +155,7 @@ function ack() {
   chrome.notifications.create(`ack-${Date.now()}`, {
     type: "basic",
     iconUrl: chrome.runtime.getURL("icons/128.png"),
-    title: "Saved to My Arcade",
+    title: "Saved to My Shop",
     message: "Your surprise is being made",
   });
 }
@@ -164,7 +164,7 @@ function note(message) {
   chrome.notifications.create(`ack-${Date.now()}`, {
     type: "basic",
     iconUrl: chrome.runtime.getURL("icons/128.png"),
-    title: "My Arcade",
+    title: "My Shop",
     message,
   });
 }
@@ -214,7 +214,7 @@ async function finish(id, data) {
   chrome.notifications.create(id, {
     type: "basic",
     iconUrl: chrome.runtime.getURL("icons/128.png"),
-    title: "My Arcade",
+    title: "My Shop",
     message,
   });
 }

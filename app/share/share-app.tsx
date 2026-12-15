@@ -9,28 +9,28 @@ import { shrinkImage } from "@/lib/shrink-image";
 import type { ShareStep, ShareView } from "@/lib/share/types";
 
 const CHIPS = [
-  { label: "Pillow", prompt: "What would this look like as a pillow?", match: /pillow/i },
-  { label: "Scarf", prompt: "What would this look like as a silk scarf?", match: /scarf/i },
-  { label: "Napkins", prompt: "What would this look like as dinner napkins?", match: /napkin/i },
-  { label: "Placemat", prompt: "What would this look like as a placemat?", match: /placemat|place mat|table linen/i },
-  { label: "Ring", prompt: "What would this look like as a ring?", match: /ring/i },
+  { label: "Pillow", prompt: "A pillow, as an all-over pattern", match: /pillow/i },
+  { label: "Poster", prompt: "A poster, framed with a margin", match: /poster/i },
+  { label: "Mug", prompt: "A mug with this as a repeat", match: /mug/i },
+  { label: "Tote", prompt: "A tote, as an all-over pattern", match: /tote/i },
+  { label: "Sticker", prompt: "A sticker, edge to edge", match: /sticker/i },
 ];
 
 const BEATS = [
-  { step: "uploading", label: "Reference" },
-  { step: "designing", label: "Design" },
-  { step: "building", label: "Product" },
+  { step: "uploading", label: "Print file" },
+  { step: "designing", label: "Product" },
+  { step: "building", label: "Mockups" },
 ] as const;
 
 const COPY: Record<ShareStep, string> = {
-  uploading: "Reading what you shared.",
-  designing: "Designing an original, inspired by your share.",
-  building: "Building a real product and reading its price.",
-  ready: "It’s in your Arcade account, ready to buy or sample.",
+  uploading: "Reading what you shared and laying out the print.",
+  designing: "Making a real product in your Printify shop.",
+  building: "Waiting for Printify’s mockups and the price.",
+  ready: "It’s in your Printify shop, priced and ready to publish.",
   failed: "Something stopped the make.",
 };
 
-interface CategoryOption { categoryId: string; name: string; world: string }
+interface CategoryOption { categoryId: string; name: string; price?: number }
 interface InstallPrompt extends Event { prompt: () => Promise<void> }
 
 const TOKEN_KEY = "productline.shareToken";
@@ -190,7 +190,7 @@ export function ShareApp() {
   useEffect(() => {
     if (params.get("shared") !== "1" || !("caches" in window) || started.current) return;
     started.current = true;
-    caches.open("share-to-my-arcade-v1").then(async (cache) => {
+    caches.open("share-to-my-shop-v1").then(async (cache) => {
       const image = await cache.match("/_share/image");
       const metaRes = await cache.match("/_share/meta");
       const meta = metaRes ? await metaRes.json().catch(() => ({})) as { title?: string; text?: string; url?: string } : {};
@@ -263,10 +263,10 @@ export function ShareApp() {
       <ShareHeader current="share" />
       <div className="mx-auto w-full max-w-xl px-5 pb-24">
         <h1 className="mt-4 font-serif text-[clamp(2.6rem,8vw,4.4rem)] font-normal leading-[1.02] tracking-[-0.045em]">
-          Share to My Arcade.
+          Share to My Shop.
         </h1>
         <p className="mt-4 max-w-md font-serif text-[1.35rem] italic leading-snug tracking-[-0.02em] text-subtle">
-          A photo, a screenshot, or a post. One tap. A surprise product appears in your account.
+          A photo, a screenshot, or a post. One tap. A surprise product appears in your shop.
         </p>
 
         <form onSubmit={save} className="mt-8">
@@ -316,14 +316,14 @@ export function ShareApp() {
 
           {(!share || share.step === "failed") && (
             <button type="submit" disabled={sending} className="mt-4 h-14 w-full rounded-full bg-pill font-serif text-[18px] tracking-[-0.01em] text-white hover:bg-pill-hover disabled:opacity-50">
-              {sending ? "Saving" : "Save to My Arcade"}
+              {sending ? "Saving" : "Save to My Shop"}
             </button>
           )}
 
           <details className="mt-5 border-t border-line pt-4">
             <summary className="cursor-pointer text-[13px] font-semibold tracking-[-0.01em] text-subtle">Customize</summary>
             <label className="mt-4 block">
-              <span className="font-serif text-sm italic text-subtle">Prompt, if you want one</span>
+              <span className="font-serif text-sm italic text-subtle">What should it be? Name a product, or say pattern, framed, or edge to edge.</span>
               <textarea
                 value={prompt}
                 onChange={(event) => setPrompt(event.target.value)}
@@ -350,7 +350,7 @@ export function ShareApp() {
               })}
             </div>
             <label className="mt-5 block">
-              <span className="text-[13px] font-semibold tracking-[-0.01em] text-subtle">Category</span>
+              <span className="text-[13px] font-semibold tracking-[-0.01em] text-subtle">Product</span>
               <select
                 value={categoryId}
                 onChange={(event) => setCategoryId(event.target.value)}
@@ -359,7 +359,7 @@ export function ShareApp() {
                 <option value="">Surprise me</option>
                 {categories.map((item) => (
                   <option key={item.categoryId} value={item.categoryId}>
-                    {item.name}{item.world === "jewelry" ? " · jewelry" : ""}
+                    {item.name}{item.price ? ` · about $${item.price}` : ""}
                   </option>
                 ))}
               </select>
@@ -369,7 +369,7 @@ export function ShareApp() {
 
         {ack && share?.surprise && working && (
           <section className="mt-10" aria-live="polite">
-            <p className="font-serif text-[1.85rem] leading-tight tracking-[-0.03em]">Saved to My Arcade.</p>
+            <p className="font-serif text-[1.85rem] leading-tight tracking-[-0.03em]">Saved to My Shop.</p>
             <p className="mt-2 font-serif text-[1.25rem] italic text-subtle">Your surprise is being made.</p>
           </section>
         )}
@@ -388,7 +388,7 @@ export function ShareApp() {
                 );
               })}
             </ol>
-            {!share.surprise && <p className="mt-6 font-serif text-[1.65rem] leading-tight tracking-[-0.03em]">Saved to My Arcade.</p>}
+            {!share.surprise && <p className="mt-6 font-serif text-[1.65rem] leading-tight tracking-[-0.03em]">Saved to My Shop.</p>}
             <p className="mt-3 font-serif text-[1.15rem] leading-snug text-subtle">{COPY[share.step]}</p>
             <p className="mt-2 text-sm tabular-nums text-muted">{clock(now - Date.parse(share.createdAt))}</p>
             {share.warning && <p className="mt-3 text-sm text-subtle">{share.warning}</p>}
@@ -407,7 +407,7 @@ export function ShareApp() {
 
         <details className="mt-12 border-t border-line pt-5">
           <summary className="cursor-pointer text-[13px] font-semibold tracking-[-0.01em] text-subtle">Access token</summary>
-          <p className="mt-3 text-sm leading-relaxed text-muted">Only needed when this server has SHARE_TOKEN set. The Arcade key never leaves the server.</p>
+          <p className="mt-3 text-sm leading-relaxed text-muted">Only needed when this server has SHARE_TOKEN set. The Printify token never leaves the server.</p>
           <input
             value={token}
             onChange={(event) => saveToken(event.target.value.trim())}
@@ -432,7 +432,7 @@ export function ShareApp() {
           </div>
           {showInstall && (
             <p className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-muted">
-              In Safari, tap Share, then Add to Home Screen. iOS does not hand a photo or a link to the installed page from the share sheet. Android does: choose My Arcade.
+              In Safari, tap Share, then Add to Home Screen. iOS does not hand a photo or a link to the installed page from the share sheet. Android does: choose My Shop.
             </p>
           )}
         </div>
@@ -456,19 +456,24 @@ function Result({ share, price }: { share: ShareView; price: string | null }) {
         </>
       )}
       {share.imageUrl && (
-        <img src={share.imageUrl} alt={share.title || "The Arcade product"} className="mt-6 aspect-square w-full rounded-[18px] border border-[#e6e5e1] bg-white object-cover" />
+        <img src={share.imageUrl} alt={share.title || "The product"} className="mt-6 aspect-square w-full rounded-[18px] border border-[#e6e5e1] bg-white object-cover" />
       )}
       {share.sourceThumb && (
         <div className="mt-5 flex items-center gap-3">
           <img src={share.sourceThumb} alt="" className="h-14 w-14 rounded-[12px] border border-white object-cover shadow-[0_6px_16px_rgba(20,23,22,.12)]" />
-          <p className="font-serif text-[15px] italic leading-snug text-subtle">Inspired by your share. Your photo set the colors and the mood. This one is an original.</p>
+          <p className="font-serif text-[15px] italic leading-snug text-subtle">Printed from your share. Only publish images you made or have the rights to sell.</p>
         </div>
       )}
       {share.selectionLabel && <p className="mt-4 text-sm text-muted">{share.selectionLabel}</p>}
-      {share.maker && <p className="mt-1 text-sm text-muted">Made to order by {share.maker}.</p>}
-      {share.arcadeUrl && (
-        <a href={share.arcadeUrl} target="_blank" rel="noopener noreferrer" className="mt-6 flex h-14 items-center justify-center rounded-full bg-pill font-serif text-[18px] tracking-[-0.01em] text-white hover:bg-pill-hover">
-          Open in Arcade
+      {share.maker && <p className="mt-1 text-sm text-muted">Printed to order by {share.maker}.</p>}
+      {share.productUrl && (
+        <a href={share.productUrl} className="mt-6 flex h-14 items-center justify-center rounded-full bg-pill font-serif text-[18px] tracking-[-0.01em] text-white hover:bg-pill-hover">
+          See the product
+        </a>
+      )}
+      {share.printifyUrl && (
+        <a href={share.printifyUrl} target="_blank" rel="noopener noreferrer" className="mt-3 block text-center text-[13px] font-semibold tracking-[-0.01em] text-subtle hover:text-ink">
+          Open in Printify
         </a>
       )}
     </article>

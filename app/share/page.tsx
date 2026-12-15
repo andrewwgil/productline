@@ -3,8 +3,8 @@ import { Suspense } from "react";
 import { ShareApp } from "./share-app";
 
 export const metadata: Metadata = {
-  title: "Share to My Arcade",
-  description: "Share a photo or a post. A surprise product appears in your Arcade account.",
+  title: "Share to My Shop",
+  description: "Share a photo or a post. A surprise product appears in your Printify shop.",
 };
 
 export default function SharePage() {

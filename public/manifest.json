@@ -1,7 +1,7 @@
 {
-  "name": "Share to My Arcade",
-  "short_name": "My Arcade",
-  "description": "Share a photo or a post. A surprise product appears in your Arcade account.",
+  "name": "Share to My Shop",
+  "short_name": "My Shop",
+  "description": "Share a photo or a post. A surprise product appears in your Printify shop.",
   "start_url": "/share",
   "scope": "/",
   "display": "standalone",

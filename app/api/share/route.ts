@@ -10,7 +10,7 @@ export function OPTIONS(req: Request) {
   return options(req);
 }
 
-/** Accepts an image or a link, with no required prompt, and returns before Arcade finishes. */
+/** Accepts an image or a link, with no required prompt, and returns before Printify finishes. */
 export async function POST(req: Request) {
   const denied = authorize(req);
   if (denied) return denied;

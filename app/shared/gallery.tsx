@@ -51,7 +51,7 @@ export function Gallery() {
     <main className="min-h-dvh bg-paper text-ink">
       <ShareHeader current="gallery" />
       <div className="mx-auto w-full max-w-3xl px-5 pb-24">
-        <h1 className="mt-4 font-serif text-[clamp(2.6rem,7vw,4.4rem)] font-normal leading-[1.02] tracking-[-0.045em]">My Arcade</h1>
+        <h1 className="mt-4 font-serif text-[clamp(2.6rem,7vw,4.4rem)] font-normal leading-[1.02] tracking-[-0.045em]">My Shop</h1>
         <p className="mt-4 max-w-lg font-serif text-[1.25rem] italic leading-snug text-subtle">
           Newest first. Each surprise names itself when the price is ready.
         </p>
@@ -60,7 +60,7 @@ export function Gallery() {
           <div className="mt-16 max-w-md">
             <p className="font-serif text-[1.8rem] leading-tight tracking-[-0.03em]">Nothing here yet.</p>
             <p className="mt-3 text-[15px] leading-relaxed text-muted">When a photo becomes a product, it waits here with its price.</p>
-            <Link href="/share" className="mt-6 inline-flex h-12 items-center rounded-full bg-pill px-5 font-serif text-[17px] text-white">Share to My Arcade</Link>
+            <Link href="/share" className="mt-6 inline-flex h-12 items-center rounded-full bg-pill px-5 font-serif text-[17px] text-white">Share to My Shop</Link>
           </div>
         )}
 
@@ -80,24 +80,24 @@ export function Gallery() {
                 <div>
                   <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">{LABEL[share.step]}</p>
                   <h2 className="mt-2 font-serif text-[1.7rem] leading-[1.15] tracking-[-0.03em]">
-                    <Link href={`/share?saved=${share.shareId}`} className="hover:underline">{share.reveal || share.prompt || "Saved to My Arcade"}</Link>
+                    <Link href={`/share?saved=${share.shareId}`} className="hover:underline">{share.reveal || share.prompt || "Saved to My Shop"}</Link>
                   </h2>
-                  <p className="mt-2 font-serif text-[15px] italic text-subtle">Inspired by your share{share.categoryName ? ` · ${share.categoryName}` : ""}</p>
+                  <p className="mt-2 font-serif text-[15px] italic text-subtle">Printed from your share{share.categoryName ? ` · ${share.categoryName}` : ""}</p>
                   {share.step === "failed" && share.error && <p className="mt-3 text-sm text-ink">{share.error}</p>}
                 </div>
                 <div>
                   {share.imageUrl ? (
-                    <img src={share.imageUrl} alt={share.title || "Arcade product"} className="aspect-square w-full rounded-[16px] border border-[#e6e5e1] bg-white object-cover" />
+                    <img src={share.imageUrl} alt={share.title || "Product"} className="aspect-square w-full rounded-[16px] border border-[#e6e5e1] bg-white object-cover" />
                   ) : (
                     <div className="grid aspect-square w-full place-items-center rounded-[16px] border border-dashed border-field bg-white text-sm text-hint">
-                      {share.step === "failed" ? "No product" : "Designing"}
+                      {share.step === "failed" ? "No product" : "Printing"}
                     </div>
                   )}
                   <div className="mt-3 flex items-center justify-between gap-3">
                     {price ? <p className="font-serif text-[1.45rem] tracking-[-0.03em]">{price}</p> : <span />}
-                    {share.arcadeUrl && (
-                      <a href={share.arcadeUrl} target="_blank" rel="noopener noreferrer" className="text-[13px] font-semibold tracking-[-0.01em] text-ink underline decoration-line underline-offset-4">
-                        Open in Arcade
+                    {share.productUrl && (
+                      <a href={share.productUrl} className="text-[13px] font-semibold tracking-[-0.01em] text-ink underline decoration-line underline-offset-4">
+                        See the product
                       </a>
                     )}
                   </div>
