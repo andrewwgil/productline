@@ -170,7 +170,7 @@ export async function rasterPixels(src: string, edge = 96): Promise<{ data: Uint
   }
 }
 
-/** Rasterize an SVG URL or data URL to PNG. GPT and Arcade references cannot take SVG. */
+/** Rasterize an SVG URL or data URL to PNG. GPT and Printify uploads cannot take SVG. */
 export async function svgSourceToPng(src: string): Promise<Buffer | null> {
   try {
     const bytes = await bytesFromSource(src);

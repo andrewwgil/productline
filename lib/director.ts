@@ -1,5 +1,6 @@
-import { listCategories, type Category } from "./arcade";
-import { JEWELRY_PRODUCTS, MAX_PORTFOLIO_IMAGES, MAX_REFERENCE_IMAGES, PRINT_PRODUCTS } from "./limits";
+import { shopItems, type ShopItem } from "./printify";
+import type { Layout } from "./printify/config";
+import { LINE_PRODUCTS, MAX_PORTFOLIO_IMAGES } from "./limits";
 import { chatJSON, isOpenAIConfigured, openAIModel, type OpenAIContent } from "./openai";
 import { paletteFromSources } from "./palette";
 import { localTaste } from "./taste";
@@ -8,7 +9,7 @@ import type { LinePlan, PlanItem, Portfolio, TasteProfile } from "./types";
 const HEX = /^#[0-9a-f]{6}$/i;
 const PALETTE_COUNT = 8;
 
-const SYSTEM = `You are the creative director of a made-to-order product studio. An artist hands you their portfolio. You read the work closely and plan a small product line that Arcade will manufacture.
+const SYSTEM = `You are the creative director of a print-on-demand studio. An artist hands you their portfolio. You read the work closely and plan a small product line that Printify will print using the artist's own images, unchanged. You do not invent new artwork: you choose which image goes on which product, and how it sits there.
 
 Look hard at the images: medium and technique (ink line, gouache, risograph, photography, collage, digital vector), line quality, recurring subjects, composition, scale, color, mood. Everything you write must be specific to this artist. Generic phrases like "vibrant colors" or "unique style" are failures.
 
@@ -19,13 +20,12 @@ palette: exactly 8 colors that are truly in the work, including the smaller acce
 motifs: 4 to 6 short concrete motifs that recur in the work.
 voice: 3 adjectives, and a 2-sentence sample in the artist's own voice.
 
-products: exactly ${PRINT_PRODUCTS} print products, each in a different category, chosen because the work suits that object. Each prompt goes to Arcade's print-pattern generator together with up to 3 of the artist's images as references. Write it as a description of the artwork to print: subjects and motifs, how they are arranged (all-over repeat, tossed, border, single placement), technique and mark-making, scale, colors by name, background color. 250 to 600 characters. No words, letters, logos or signatures in the art. No product mechanics. Give each product a different take on the work.
-referenceImages: the image numbers (1-based) that best match that product's prompt, up to 3. Across the products, use as many different images as you can.
-
-jewelry: exactly ${JEWELRY_PRODUCTS} piece in one of the jewelry categories, chosen to suit the work. Its prompt goes to Arcade's jewelry designer with no images, and must clearly describe a piece of that exact category: the form, metal, stones or enamel, surface texture, and how the artist's motifs become physical shape. 150 to 500 characters.
-
-name: 2 to 4 words in the brand's voice. copy: one or two sentences, at most 30 words, that would sit on a product page.
-Never plan apparel.`;
+products: exactly ${LINE_PRODUCTS} products, each a different item from the list, chosen because the work suits that object.
+image: the image number (1-based) printed on that product. Use as many different images as you can across the line.
+layout: "placed" sets the image whole on a background color with a margin, like a gallery print. "tiled" repeats it as a half-drop pattern, which suits small motifs, textures and marks. "full-bleed" crops it to cover the surface, which suits dense, edge-to-edge work. Pick what flatters the image on that object. Each item lists the layouts it accepts.
+background: a hex from your palette for the space around or between the art. Usually the paper or ground color.
+design: one sentence on how the work sits on the product.
+name: 2 to 4 words in the brand's voice. copy: one or two sentences, at most 30 words, that would sit on a product page.`;
 
 type Directed = {
   brandName: string;
@@ -34,11 +34,10 @@ type Directed = {
   palette: { name: string; hex: string }[];
   motifs: string[];
   voice: { adjectives: string[]; sample: string };
-  products: { category: string; prompt: string; name: string; copy: string; referenceImages: number[] }[];
-  jewelry: { category: string; prompt: string; name: string; copy: string };
+  products: { item: string; image: number; layout: Layout; background: string; design: string; name: string; copy: string }[];
 };
 
-function schema(printNames: string[], jewelryNames: string[]) {
+function schema(itemNames: string[]) {
   const str = { type: "string" };
   const obj = (properties: Record<string, unknown>) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
   return obj({
@@ -48,37 +47,19 @@ function schema(printNames: string[], jewelryNames: string[]) {
     palette: { type: "array", items: obj({ name: str, hex: str }) },
     motifs: { type: "array", items: str },
     voice: obj({ adjectives: { type: "array", items: str }, sample: str }),
-    products: { type: "array", items: obj({ category: { type: "string", enum: printNames }, prompt: str, name: str, copy: str, referenceImages: { type: "array", items: { type: "integer" } } }) },
-    jewelry: obj({ category: { type: "string", enum: jewelryNames }, prompt: str, name: str, copy: str }),
+    products: {
+      type: "array",
+      items: obj({
+        item: { type: "string", enum: itemNames },
+        image: { type: "integer" },
+        layout: { type: "string", enum: ["placed", "tiled", "full-bleed"] },
+        background: str,
+        design: str,
+        name: str,
+        copy: str,
+      }),
+    },
   });
-}
-
-/** Spread references so each print product sees a different set of up to three images. */
-export function rotateReferences(index: number, imageCount: number): number[] {
-  if (!imageCount) return [];
-  const picks = Array.from({ length: MAX_REFERENCE_IMAGES }, (_, k) => (index * MAX_REFERENCE_IMAGES + k) % imageCount);
-  return [...new Set(picks)];
-}
-
-function pickPrint(cats: Category[], prefs: string[], n: number): Category[] {
-  const print = cats.filter((c) => c.world === "print");
-  const rank = (c: Category) => { const i = prefs.findIndex((pref) => c.name.toLowerCase().includes(pref)); return i < 0 ? prefs.length : i; };
-  return [...print].sort((a, b) => rank(a) - rank(b)).slice(0, n);
-}
-
-function pickJewelry(cats: Category[], prompt: string): Category | undefined {
-  const jewelry = cats.filter((c) => c.world === "jewelry");
-  const text = prompt.toLowerCase();
-  return jewelry.find((c) => c.name.toLowerCase().split(/\s+/).some((word) => word.length > 3 && text.includes(word.replace(/s$/, "")))) ?? jewelry[0];
-}
-
-/** Arcade's category photo for prints. Jewelry has none in the API, so it uses Arcade's jewelry tiles in /public/categories. */
-export function previewFor(c: Category): string | null {
-  if (c.world === "print") return c.imageUrl;
-  const group = `${c.category?.name ?? ""} ${c.name}`.toLowerCase();
-  if (group.includes("earring")) return "/categories/earrings.jpg";
-  if (group.includes("necklace") || group.includes("pendant")) return "/categories/necklaces.jpg";
-  return "/categories/rings.jpg";
 }
 
 const titled = (value: string) => value.replace(/^\w/, (c) => c.toUpperCase());
@@ -94,7 +75,7 @@ function sameColor(a: string, b: string) {
   return (ar - br) ** 2 + (ag - bg) ** 2 + (ab - bb) ** 2 < 28 * 28;
 }
 
-/** Named colors first, then measured swatches that are actually different, up to eight. */
+/** Named colors first, then measured swatches that are actually different, up to eight, darkest first. */
 function takePalette(named: { name: string; hex: string }[], measured: { name: string; hex: string }[]) {
   const out: { name: string; hex: string }[] = [];
   for (const swatch of [...named, ...measured]) {
@@ -110,35 +91,61 @@ function takePalette(named: { name: string; hex: string }[], measured: { name: s
   });
 }
 
-async function rulesPlan(p: Portfolio, cats: Category[]): Promise<LinePlan> {
+/** The lightest palette color, used as paper. */
+function ground(palette: { name: string; hex: string }[]) {
+  return palette[palette.length - 1] ?? { name: "Cream", hex: "#f4efe6" };
+}
+
+function describe(item: ShopItem, layout: Layout, background: { name: string }) {
+  const object = item.name.toLowerCase();
+  if (layout === "full-bleed") return `The work printed edge to edge across the ${object}.`;
+  if (layout === "tiled") return `The work repeated as a half-drop pattern on ${background.name.toLowerCase()}, across the ${object}.`;
+  if (item.surface === "apparel") return `The work set whole on the chest of the ${object}.`;
+  return `The work set whole on a field of ${background.name.toLowerCase()}, like a gallery print.`;
+}
+
+function makeItem(
+  index: number,
+  item: ShopItem,
+  fields: { imageIndex: number; layout?: Layout; background?: string; design?: string; name: string; copy: string },
+  palette: { name: string; hex: string }[],
+): PlanItem {
+  const layout = fields.layout && item.layouts.includes(fields.layout) ? fields.layout : item.defaultLayout;
+  const bg = palette.find((swatch) => swatch.hex.toLowerCase() === fields.background?.toLowerCase()) ?? ground(palette);
+  return {
+    key: `item-${index}`,
+    itemKey: item.key,
+    itemName: item.name,
+    imageIndex: fields.imageIndex,
+    layout,
+    background: bg.hex,
+    design: layout === (fields.layout ?? item.defaultLayout) && fields.design?.trim() ? fields.design.trim() : describe(item, layout, bg),
+    name: fields.name,
+    copy: fields.copy,
+    previewUrl: item.previewUrl,
+    estimate: item.price,
+  };
+}
+
+async function rulesPlan(p: Portfolio, items: ShopItem[]): Promise<LinePlan> {
   const rules = await localTaste(p);
   const { taste } = rules;
   const colors = taste.palette.slice(0, 3).map((swatch) => swatch.name.toLowerCase()).join(", ");
-  const items: PlanItem[] = pickPrint(cats, rules.preferredCategories, PRINT_PRODUCTS).map((c, i) => {
+  const rank = (item: ShopItem) => { const i = rules.preferredItems.indexOf(item.key); return i < 0 ? 99 : i; };
+  const chosen = [...items].sort((a, b) => rank(a) - rank(b)).slice(0, LINE_PRODUCTS);
+  const plan = chosen.map((item, i) => {
     const motif = taste.motifs[i % Math.max(taste.motifs.length, 1)] ?? "the studio mark";
-    return {
-      key: `print-${i}`, world: "print", categoryId: c.categoryId, categoryName: c.name,
-      prompt: rules.patternPrompts[i % rules.patternPrompts.length],
-      name: `${titled(motif)} ${c.name.replace(/s$/, "")}`,
-      copy: `${taste.brandName} ${c.name.toLowerCase()} carrying ${motif}, in ${colors}. Made to order.`,
-      referenceIndexes: rotateReferences(i, p.images.length),
-      previewUrl: previewFor(c),
-    };
+    return makeItem(i, item, {
+      imageIndex: p.images.length ? i % p.images.length : 0,
+      name: `${titled(motif)} ${item.name.split(" ").pop()}`,
+      copy: `${taste.brandName}'s ${motif}, in ${colors}. Printed to order.`,
+    }, taste.palette);
   });
-  const jewelry = pickJewelry(cats, rules.jewelryPrompt);
-  if (jewelry) items.push({
-    key: "jewelry-0", world: "jewelry", categoryId: jewelry.categoryId, categoryName: jewelry.name, prompt: rules.jewelryPrompt,
-    name: `${titled(taste.motifs[0] ?? "Studio")} ${jewelry.name.replace(/s$/, "")}`,
-    copy: `${taste.brandName}'s ${taste.motifs[0] ?? "mark"}, cast as a ${jewelry.name.toLowerCase().replace(/s$/, "")}. Made to order.`,
-    referenceIndexes: [],
-    previewUrl: previewFor(jewelry),
-  });
-  return { taste, items, director: "rules" };
+  return { taste, items: plan, director: "rules" };
 }
 
-async function openAIPlan(p: Portfolio, cats: Category[], measured: { name: string; hex: string }[]): Promise<LinePlan> {
-  const print = cats.filter((c) => c.world === "print");
-  const jewelry = cats.filter((c) => c.world === "jewelry");
+async function openAIPlan(p: Portfolio, items: ShopItem[], measured: { name: string; hex: string }[]): Promise<LinePlan> {
+  const catalog = items.map((item) => `- ${item.name} (${item.blueprintTitle}; layouts: ${item.layouts.join(", ")}; about $${item.price})`).join("\n");
   const content: OpenAIContent[] = [{
     type: "text",
     text: [
@@ -147,6 +154,7 @@ async function openAIPlan(p: Portfolio, cats: Category[], measured: { name: stri
       p.description && `Description: ${p.description}`,
       p.text && `Page text: ${p.text.slice(0, 3000)}`,
       measured.length ? `Measured pixel palette: ${measured.map((c) => c.hex).join(", ")}` : "",
+      `Items you can choose from:\n${catalog}`,
       `${p.images.length} portfolio images follow, numbered.`,
     ].filter(Boolean).join("\n"),
   }];
@@ -155,7 +163,7 @@ async function openAIPlan(p: Portfolio, cats: Category[], measured: { name: stri
     content.push({ type: "image_url", image_url: { url, detail: "low" } });
   });
 
-  const out = await chatJSON<Directed>(SYSTEM, content, "product_line", schema(print.map((c) => c.name), jewelry.map((c) => c.name)));
+  const out = await chatJSON<Directed>(SYSTEM, content, "product_line", schema(items.map((item) => item.name)));
 
   const palette = takePalette(out.palette, measured);
   const taste: TasteProfile = {
@@ -168,40 +176,36 @@ async function openAIPlan(p: Portfolio, cats: Category[], measured: { name: stri
   };
 
   const used = new Set<string>();
-  const items: PlanItem[] = [];
+  const plan: PlanItem[] = [];
   for (const product of out.products) {
-    const c = print.find((cat) => cat.name === product.category);
-    if (!c || used.has(c.categoryId) || items.length >= PRINT_PRODUCTS) continue;
-    used.add(c.categoryId);
-    const refs = [...new Set(product.referenceImages.map((n) => n - 1).filter((n) => n >= 0 && n < p.images.length))].slice(0, MAX_REFERENCE_IMAGES);
-    items.push({
-      key: `print-${items.length}`, world: "print", categoryId: c.categoryId, categoryName: c.name,
-      prompt: product.prompt.trim(), name: product.name.trim(), copy: product.copy.trim(),
-      referenceIndexes: refs.length ? refs : rotateReferences(items.length, p.images.length),
-      previewUrl: previewFor(c),
-    });
+    const item = items.find((it) => it.name === product.item);
+    if (!item || used.has(item.key) || plan.length >= LINE_PRODUCTS) continue;
+    used.add(item.key);
+    const valid = Number.isInteger(product.image) && product.image >= 1 && product.image <= p.images.length;
+    plan.push(makeItem(plan.length, item, {
+      imageIndex: valid ? product.image - 1 : plan.length % Math.max(1, p.images.length),
+      layout: product.layout,
+      background: product.background,
+      design: product.design,
+      name: product.name.trim(),
+      copy: product.copy.trim(),
+    }, taste.palette));
   }
-  if (!items.length) throw new Error("OpenAI planned no usable print products");
-  const j = jewelry.find((cat) => cat.name === out.jewelry.category) ?? jewelry[0];
-  if (j) items.push({
-    key: "jewelry-0", world: "jewelry", categoryId: j.categoryId, categoryName: j.name,
-    prompt: out.jewelry.prompt.trim(), name: out.jewelry.name.trim(), copy: out.jewelry.copy.trim(), referenceIndexes: [],
-    previewUrl: previewFor(j),
-  });
-  return { taste, items, director: "openai" };
+  if (!plan.length) throw new Error("OpenAI planned no usable products");
+  return { taste, items: plan, director: "openai" };
 }
 
 /** Read the portfolio and plan the line. GPT directs when OPENAI_API_KEY is set; rules otherwise or on failure. */
 export async function directLine(p: Portfolio): Promise<LinePlan & { notice?: string }> {
   const portfolio = { ...p, images: p.images.slice(0, MAX_PORTFOLIO_IMAGES) };
-  const cats = await listCategories();
-  if (!isOpenAIConfigured()) return rulesPlan(portfolio, cats);
+  const items = await shopItems();
+  if (!isOpenAIConfigured()) return rulesPlan(portfolio, items);
   try {
     const measured = await paletteFromSources(portfolio.images, PALETTE_COUNT);
-    return await openAIPlan(portfolio, cats, measured);
+    return await openAIPlan(portfolio, items, measured);
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     console.warn(`OpenAI director (${openAIModel()}) failed, using rules:`, reason);
-    return { ...(await rulesPlan(portfolio, cats)), notice: `GPT could not plan this line (${reason.slice(0, 160)}). Used rules instead.` };
+    return { ...(await rulesPlan(portfolio, items)), notice: `GPT could not plan this line (${reason.slice(0, 160)}). Used rules instead.` };
   }
 }

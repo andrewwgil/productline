@@ -4,19 +4,18 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import heroProducts from "@/public/hero/products.json";
 import { MAX_PORTFOLIO_IMAGES } from "@/lib/limits";
-import type { ItemStatus } from "@/lib/line";
 import { shrinkImage } from "@/lib/shrink-image";
 import type { LinePlan, PlanItem, Portfolio, ProductCard } from "@/lib/types";
 
 type Stage = "start" | "pick" | "reading" | "line";
 type Plan = LinePlan & { notice?: string };
-type Slot = { item: PlanItem; state: "starting" | "making" | "ready" | "failed"; jobId?: string; startedAt: number; product?: ProductCard; error?: string };
+type Slot = { item: PlanItem; state: "starting" | "making" | "ready" | "failed"; startedAt: number; product?: ProductCard; error?: string };
+type Shop = { title: string; salesChannel: string; channelLabel: string; canPublish: boolean; custom: boolean; mock: boolean; ready: boolean; problem: string | null };
 
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp|avif|heic)$/i;
 const ZIP_FILE = /\.zip$/i;
-const POLL_MS = 4000;
 const SAVE_KEY = "productline:line";
-type Saved = { plan: Plan; slots: Slot[]; images: string[]; referenceIds: (string | null)[] };
+type Saved = { plan: Plan; slots: Slot[]; images: string[] };
 
 async function post<T>(url: string, body: unknown): Promise<T> {
   const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -25,21 +24,13 @@ async function post<T>(url: string, body: unknown): Promise<T> {
   return d;
 }
 
-/** Open Arcade checkout in a new tab. The tab opens during the click so popup blockers allow it. */
-async function checkout(productId: string, quantity: number) {
-  const tab = window.open("about:blank", "_blank");
-  try {
-    const { checkoutUrl } = await post<{ checkoutUrl: string }>("/api/checkout", { lines: [{ productId, quantity }] });
-    if (tab) {
-      tab.opener = null;
-      tab.location.href = checkoutUrl;
-    } else {
-      window.open(checkoutUrl, "_blank", "noopener,noreferrer");
-    }
-  } catch (e) {
-    tab?.close();
-    throw e;
-  }
+/** The Printify shop behind this server: its sales channel decides what Publish does. */
+function useShop() {
+  const [shop, setShop] = useState<Shop | null>(null);
+  useEffect(() => {
+    fetch("/api/shop", { cache: "no-store" }).then((r) => r.json()).then((d) => setShop(d.shop ?? null)).catch(() => setShop(null));
+  }, []);
+  return shop;
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -58,37 +49,34 @@ export default function Home() {
   const [plan, setPlan] = useState<Plan | null>(null);
   const [slots, setSlots] = useState<Slot[]>([]);
   const [detail, setDetail] = useState<string | null>(null);
-  const refs = useRef<Promise<(string | null)[]> | null>(null);
-  const [referenceIds, setReferenceIds] = useState<(string | null)[]>([]);
+  const shop = useShop();
   const chosen = useMemo(() => (portfolio ? selected.map((i) => portfolio.images[i]).filter(Boolean) : []), [portfolio, selected]);
+  const chosenRef = useRef(chosen);
+  chosenRef.current = chosen;
 
   function reset() {
     setStage("start"); setBusy(""); setErr(""); setNotice(""); setPortfolio(null); setSelected([]); setPlan(null); setSlots([]);
-    refs.current = null;
-    setReferenceIds([]);
     try { sessionStorage.removeItem(SAVE_KEY); } catch { /* storage blocked */ }
   }
 
-  // A line survives a reload: restore it and keep polling its Arcade jobs.
+  // A line survives a reload. Products still being made when the page closed can be tried again.
   useEffect(() => {
     let saved: Saved | null = null;
     try { saved = JSON.parse(sessionStorage.getItem(SAVE_KEY) ?? "null"); } catch { /* storage blocked or corrupt */ }
     if (!saved?.plan || !Array.isArray(saved.slots)) return;
-    const { plan: savedPlan, images, slots: savedSlots, referenceIds: ids = [] } = saved;
-    refs.current = Promise.resolve(ids);
-    setReferenceIds(ids);
+    const { plan: savedPlan, images, slots: savedSlots } = saved;
     setPortfolio({ url: "", title: "", description: "", text: "", images });
     setSelected(images.map((_, i) => i));
     setPlan(savedPlan);
-    setSlots(savedSlots.map((s) => s.state === "starting" ? { ...s, state: "failed", error: "Interrupted before Arcade started." } : s));
+    setSlots(savedSlots.map((s) => s.state === "starting" || s.state === "making" ? { ...s, state: "failed", error: "The page closed before Printify finished. Try again." } : s));
     setStage("line");
   }, []);
 
   useEffect(() => {
     if (stage !== "line" || !plan) return;
-    const saved: Saved = { plan, slots, images: chosen, referenceIds };
+    const saved: Saved = { plan, slots, images: chosen };
     try { sessionStorage.setItem(SAVE_KEY, JSON.stringify(saved)); } catch { /* storage full or blocked */ }
-  }, [stage, plan, slots, chosen, referenceIds]);
+  }, [stage, plan, slots, chosen]);
 
   async function fromUrl() {
     if (!url.trim() || busy) return;
@@ -133,8 +121,6 @@ export default function Home() {
     const images = indexes.map((i) => p.images[i]).filter(Boolean);
     if (!images.length) return;
     setErr(""); setBusy(""); setStage("reading");
-    refs.current = post<{ referenceIds: (string | null)[] }>("/api/references", { images }).then((r) => r.referenceIds).catch(() => images.map(() => null));
-    refs.current.then(setReferenceIds);
     try {
       const next = await post<Plan>("/api/direct", { ...p, images });
       setPlan(next);
@@ -147,13 +133,11 @@ export default function Home() {
   }
 
   async function start(item: PlanItem, all: Plan) {
-    const ids = (await refs.current) ?? [];
-    const referenceIds = item.referenceIndexes.map((i) => ids[i]).filter((id): id is string => Boolean(id));
+    const image = chosenRef.current[item.imageIndex] ?? chosenRef.current[0];
+    setSlots((cur) => cur.map((s) => s.item.key === item.key ? { ...s, state: "making" } : s));
     try {
-      const { jobId } = await post<{ jobId: string }>("/api/make", {
-        item, referenceIds, colors: all.taste.palette.map((c) => c.hex), motifs: all.taste.motifs, modelId: "",
-      });
-      setSlots((cur) => cur.map((s) => s.item.key === item.key ? { ...s, state: "making", jobId } : s));
+      const { product } = await post<{ product: ProductCard }>("/api/make", { item, image, brandName: all.taste.brandName });
+      setSlots((cur) => cur.map((s) => s.item.key === item.key ? { ...s, state: "ready", product } : s));
     } catch (e) {
       setSlots((cur) => cur.map((s) => s.item.key === item.key ? { ...s, state: "failed", error: message(e) } : s));
     }
@@ -191,27 +175,6 @@ export default function Home() {
     else setDetail(null);
   }
 
-  // Poll Arcade jobs while any product is still being made.
-  const making = slots.some((s) => s.state === "making");
-  const slotsRef = useRef(slots);
-  slotsRef.current = slots;
-  useEffect(() => {
-    if (!making) return;
-    let inFlight = false;
-    const tick = async () => {
-      if (inFlight) return;
-      inFlight = true;
-      await Promise.all(slotsRef.current.filter((s) => s.state === "making" && s.jobId).map(async (s) => {
-        const r = await post<ItemStatus>("/api/make/status", { jobId: s.jobId }).catch(() => null);
-        if (!r || r.status === "running") return;
-        setSlots((cur) => cur.map((c) => c.jobId !== s.jobId ? c : r.status === "succeeded" ? { ...c, state: "ready", product: r.product } : { ...c, state: "failed", error: r.error }));
-      }));
-      inFlight = false;
-    };
-    const t = setInterval(tick, POLL_MS);
-    return () => clearInterval(t);
-  }, [making]);
-
   if (stage === "pick" && portfolio) return (
     <PickImages
       portfolio={portfolio}
@@ -224,12 +187,13 @@ export default function Home() {
   );
   if (stage === "reading") return <Reading images={chosen} />;
   const open = stage === "line" && detail ? slots.find((s) => s.item.key === detail && s.state === "ready" && s.product) : undefined;
-  if (open?.product && plan) return <ProductPage key={open.item.key} item={open.item} product={open.product} palette={plan.taste.palette} onBack={closeProduct} />;
+  if (open?.product && plan) return <ProductPage key={open.item.key} item={open.item} product={open.product} palette={plan.taste.palette} shop={shop} onBack={closeProduct} onChange={(next) => setSlots((cur) => cur.map((s) => s.item.key === open.item.key ? { ...s, product: next } : s))} />;
   if (stage === "line" && plan) return (
     <Studio
       plan={plan}
       slots={slots}
       images={chosen}
+      shop={shop}
       onBuild={build}
       onRetry={retry}
       onBack={fromUpload || !portfolio?.url ? reset : () => setStage("pick")}
@@ -245,8 +209,8 @@ export default function Home() {
       <div className="relative z-20 mx-auto flex flex-col items-center px-6 pb-16 pt-10 md:pt-14">
         <p className="font-serif text-[1.65rem] tracking-[-0.03em]">Product Line</p>
         <nav className="mt-3 flex items-center gap-4" aria-label="More">
-          <Link href="/share" className="font-serif text-[17px] italic tracking-[-0.01em] text-subtle underline decoration-line underline-offset-[5px] hover:text-ink">Share to My Arcade</Link>
-          <Link href="/arcade" className="font-serif text-[17px] italic tracking-[-0.01em] text-subtle underline decoration-line underline-offset-[5px] hover:text-ink">Arcade</Link>
+          <Link href="/share" className="font-serif text-[17px] italic tracking-[-0.01em] text-subtle underline decoration-line underline-offset-[5px] hover:text-ink">Share to My Shop</Link>
+          <Link href="/arcade" className="font-serif text-[17px] italic tracking-[-0.01em] text-subtle underline decoration-line underline-offset-[5px] hover:text-ink">Prize Wheel</Link>
         </nav>
         <h1 className="mt-[9vh] max-w-5xl text-center font-serif text-[clamp(2.75rem,6.4vw,6rem)] font-normal leading-[0.96] tracking-[-0.045em]">
           <span className="sr-only">Use your portfolio, taste, or inspiration. Find your product line.</span>
@@ -387,7 +351,7 @@ function PickImages({ portfolio, selected, onToggle, onRead, onReset, err }: {
 
 function Reading({ images }: { images: string[] }) {
   const [line, setLine] = useState(0);
-  const lines = ["Looking at the work", "Finding the palette", "Naming the motifs", "Choosing what Arcade should make", "Writing the prompts"];
+  const lines = ["Looking at the work", "Finding the palette", "Naming the motifs", "Matching the work to products", "Writing the copy"];
   useEffect(() => { const t = setInterval(() => setLine((n) => Math.min(n + 1, lines.length - 1)), 3500); return () => clearInterval(t); }, [lines.length]);
   return (
     <main className="grid min-h-dvh place-items-center bg-paper px-6 text-ink">
@@ -406,14 +370,12 @@ function Reading({ images }: { images: string[] }) {
   );
 }
 
-/** One screen for the line: each column previews its blank Arcade product, then shows it being made, then the finished product. */
-function Studio({ plan, slots, images, onBuild, onRetry, onBack, backLabel, onReset, onOpen }: {
-  plan: Plan; slots: Slot[]; images: string[]; onBuild: () => void; onRetry: (key: string) => void; onBack: () => void; backLabel: string; onReset: () => void; onOpen: (key: string) => void;
+/** One screen for the line: each column previews its blank product, then shows it being made, then the finished Printify product. */
+function Studio({ plan, slots, images, shop, onBuild, onRetry, onBack, backLabel, onReset, onOpen }: {
+  plan: Plan; slots: Slot[]; images: string[]; shop: Shop | null; onBuild: () => void; onRetry: (key: string) => void; onBack: () => void; backLabel: string; onReset: () => void; onOpen: (key: string) => void;
 }) {
   const { taste } = plan;
   const [now, setNow] = useState(() => Date.now());
-  const [buying, setBuying] = useState<string | null>(null);
-  const [buyErr, setBuyErr] = useState("");
   const [fresh, setFresh] = useState<Record<string, ProductCard>>({});
   const [focused, setFocused] = useState<number | null>(null);
   const building = slots.length > 0;
@@ -432,14 +394,7 @@ function Studio({ plan, slots, images, onBuild, onRetry, onBack, backLabel, onRe
     return () => window.removeEventListener("keydown", onKey);
   }, [focused]);
 
-  async function buy(productId: string) {
-    setBuying(productId); setBuyErr("");
-    try { await checkout(productId, 1); }
-    catch (e) { setBuyErr(message(e)); }
-    finally { setBuying(null); }
-  }
-
-  // Arcade image URLs expire. Re-fetch a card once if its image stops loading.
+  // Printify renders mockups on first request. Re-fetch a card once if its image does not load.
   async function refresh(productId: string) {
     if (fresh[productId]) return;
     const { products } = await post<{ products: ProductCard[] }>("/api/art", { productIds: [productId] }).catch(() => ({ products: [] as ProductCard[] }));
@@ -474,12 +429,12 @@ function Studio({ plan, slots, images, onBuild, onRetry, onBack, backLabel, onRe
           {!building ? (
             <button type="button" onClick={onBuild} className="h-12 min-w-80 rounded-full bg-pill px-12 text-[15px] font-semibold tracking-[-0.01em] text-white hover:bg-pill-hover">Build the line</button>
           ) : pending ? (
-            <p className="flex items-center gap-2 text-sm text-muted"><Dots />Arcade is making {pending} of {slots.length} products</p>
+            <p className="flex items-center gap-2 text-sm text-muted"><Dots />Printify is making {pending} of {slots.length} products</p>
           ) : (
-            <p className="text-sm text-muted">{ready} of {slots.length} products ready</p>
+            <p className="text-sm text-muted">{ready} of {slots.length} products ready{shop?.title ? ` in ${shop.title}` : ""}</p>
           )}
         </div>
-        {buyErr && <p className="mt-2 text-[13px] text-ink" role="alert">{buyErr}</p>}
+        {shop?.mock && <p className="mt-2 text-center text-[12px] text-hint">Demo shop. Set PRINTIFY_API_TOKEN to make these in a real Printify shop.</p>}
       </section>
 
       <section className="mx-auto grid max-w-6xl gap-x-8 gap-y-12 px-6 py-10 sm:grid-cols-2 lg:grid-cols-4">
@@ -487,26 +442,27 @@ function Studio({ plan, slots, images, onBuild, onRetry, onBack, backLabel, onRe
           const slot = slots.find((s) => s.item.key === item.key);
           const product = slot?.product ? fresh[slot.product.productId] ?? slot.product : undefined;
           const price = money(product?.price ?? null);
+          const estimate = !product && item.estimate ? money({ amount: item.estimate, currency: "USD" }) : null;
           const working = slot?.state === "starting" || slot?.state === "making";
-          const refs = item.referenceIndexes.map((i) => images[i]).filter(Boolean);
+          const art = images[item.imageIndex];
           return (
             <article key={item.key} className="flex flex-col">
               <div className="relative aspect-square overflow-hidden rounded-[18px] border border-[#e6e5e1] bg-white">
                 {item.previewUrl ? (
-                  <img src={item.previewUrl} alt={`A blank ${item.categoryName.toLowerCase()}`} className={`absolute inset-0 h-full w-full object-cover transition duration-700 ${working ? "scale-105 blur-[6px]" : ""}`} />
-                ) : refs[0] && (
-                  <img src={refs[0]} alt="" className="absolute inset-0 h-full w-full scale-110 object-cover opacity-25 blur-xl" />
+                  <img src={item.previewUrl} alt={`A blank ${item.itemName.toLowerCase()}`} className={`absolute inset-0 h-full w-full object-cover transition duration-700 ${working ? "scale-105 blur-[6px]" : ""}`} />
+                ) : art && (
+                  <img src={art} alt="" className="absolute inset-0 h-full w-full scale-110 object-cover opacity-25 blur-xl" />
                 )}
 
                 {!product && !working && slot?.state !== "failed" && (
-                  <Inspiration refs={refs} palette={taste.palette} jewelry={item.world === "jewelry"} />
+                  <Inspiration art={art} background={item.background} layout={item.layout} />
                 )}
 
                 {working && slot && (
                   <div className="making-veil explore-in absolute inset-0 grid place-items-center">
                     <div className="text-center">
                       <Dots />
-                      <p className="mt-3 text-[13px] font-semibold tracking-[-0.01em]">{slot.state === "starting" ? "Sending to Arcade" : item.world === "jewelry" ? "Designing the piece" : "Designing the print"}</p>
+                      <p className="mt-3 text-[13px] font-semibold tracking-[-0.01em]">{now - slot.startedAt < 4000 ? "Laying out the print" : "Printify is making the mockups"}</p>
                       <p className="mt-1 text-xs tabular-nums text-muted">{clock(now - slot.startedAt)}</p>
                     </div>
                   </div>
@@ -515,7 +471,7 @@ function Studio({ plan, slots, images, onBuild, onRetry, onBack, backLabel, onRe
                 {slot?.state === "failed" && (
                   <div className="absolute inset-0 grid place-items-center bg-white/90 p-6 text-center">
                     <div>
-                      <p className="text-sm text-ink">Arcade couldn&apos;t make this one.</p>
+                      <p className="text-sm text-ink">Printify couldn&apos;t make this one.</p>
                       <p className="mt-1 line-clamp-4 text-xs text-muted">{slot.error}</p>
                       <button type="button" onClick={() => onRetry(item.key)} className="mt-4 h-9 rounded-full bg-pill px-4 text-[13px] font-semibold text-white hover:bg-pill-hover">Try again</button>
                     </div>
@@ -528,28 +484,28 @@ function Studio({ plan, slots, images, onBuild, onRetry, onBack, backLabel, onRe
                   </button>
                 )}
               </div>
-              <p className="mt-4 text-xs font-semibold uppercase tracking-[0.16em] text-muted">{item.categoryName}</p>
+              <p className="mt-4 text-xs font-semibold uppercase tracking-[0.16em] text-muted">{item.itemName}</p>
               <div className="mt-1 flex items-baseline justify-between gap-3">
                 <h3 className="font-serif text-[22px] font-normal leading-tight tracking-[-0.03em]">
                   {product ? <button type="button" onClick={() => onOpen(item.key)} className="text-left hover:underline hover:decoration-line hover:underline-offset-4">{item.name}</button> : item.name}
                 </h3>
-                {price && <span className="text-[15px] text-[#252b37]">{price}</span>}
+                {price ? <span className="text-[15px] text-[#252b37]">{price}</span> : estimate && <span className="text-[13px] text-hint" title="Estimate until Printify reports the real cost">~{estimate}</span>}
               </div>
               <p className="mt-1.5 text-sm leading-relaxed text-subtle">{item.copy}</p>
-              {product?.maker && <p className="mt-1 text-xs text-muted">Made to order by {product.maker}</p>}
+              {product?.maker && <p className="mt-1 text-xs text-muted">Printed to order by {product.maker}</p>}
               {!building && (
                 <details className="mt-3 text-sm">
-                  <summary className="cursor-pointer font-semibold text-subtle hover:text-ink">Arcade prompt</summary>
-                  <p className="mt-2 leading-relaxed text-muted">{item.prompt}</p>
+                  <summary className="cursor-pointer font-semibold text-subtle hover:text-ink">Design</summary>
+                  <p className="mt-2 leading-relaxed text-muted">{item.design}</p>
                 </details>
               )}
               {product && (
-                <>
-                  <button type="button" className="mt-4 h-10 rounded-full border border-ink bg-transparent text-sm font-semibold tracking-[-0.01em] text-ink hover:bg-ink/5">Add to Shopify</button>
-                  <button type="button" onClick={() => buy(product.productId)} disabled={!!buying} className="mt-2 h-10 rounded-full bg-pill text-sm font-semibold tracking-[-0.01em] text-white hover:bg-pill-hover disabled:opacity-50">
-                    {buying === product.productId ? "Opening checkout" : "Buy on Arcade"}
-                  </button>
-                </>
+                <PublishControl
+                  product={product}
+                  shop={shop}
+                  compact
+                  onChange={(next) => setFresh((cur) => ({ ...cur, [next.productId]: next }))}
+                />
               )}
             </article>
           );
@@ -571,47 +527,83 @@ function Studio({ plan, slots, images, onBuild, onRetry, onBack, backLabel, onRe
   );
 }
 
-/** The work guiding a product, fanned in the corner of its blank photo. Jewelry has no references, so it shows the palette. */
-function Inspiration({ refs, palette, jewelry }: { refs: string[]; palette: { name: string; hex: string }[]; jewelry: boolean }) {
-  const tiles = jewelry || !refs.length ? palette.slice(0, 4).map((c) => ({ key: c.hex + c.name, bg: c.hex, src: "" })) : refs.slice(0, 3).map((src, i) => ({ key: `${i}`, bg: "#fff", src }));
-  const mid = (tiles.length - 1) / 2;
+const LAYOUT_LABEL: Record<PlanItem["layout"], string> = { placed: "Placed", tiled: "Pattern", "full-bleed": "Full bleed" };
+
+/** The work going on this product, tilted in the corner of its blank photo, with its layout. */
+function Inspiration({ art, background, layout }: { art?: string; background: string; layout: PlanItem["layout"] }) {
   return (
     <div className="absolute bottom-3 left-3 flex items-end gap-2">
-      <ul className="flex -space-x-4" aria-label={jewelry ? "Palette guiding this piece" : "Images guiding this print"}>
-        {tiles.map((t, i) => (
-          <li key={t.key} className="h-12 w-12 overflow-hidden rounded-[9px] border-2 border-white shadow-[0_6px_16px_rgba(20,23,22,.18)]" style={{ background: t.bg, rotate: `${(i - mid) * 6}deg` }}>
-            {t.src && <img src={t.src} alt="" className="h-full w-full object-cover" />}
-          </li>
-        ))}
-      </ul>
+      <div className="h-14 w-14 overflow-hidden rounded-[10px] border-2 border-white shadow-[0_6px_16px_rgba(20,23,22,.18)]" style={{ background, rotate: "-5deg" }}>
+        {art && <img src={art} alt="" className={`h-full w-full ${layout === "placed" ? "object-contain p-1.5" : "object-cover"}`} />}
+      </div>
       <span className="mb-0.5 whitespace-nowrap rounded-full bg-white/90 px-2.5 py-1 text-[11px] font-semibold tracking-[-0.01em] text-subtle shadow-[0_1px_4px_rgba(20,23,22,.12)] backdrop-blur">
-        {jewelry ? "From your palette" : "From your work"}
+        Your work · {LAYOUT_LABEL[layout]}
       </span>
     </div>
   );
 }
 
-const ARCADE_SHIPPING = "https://arcadestudio.zendesk.com/hc/en-us/sections/33572193621651-Shipping-Tracking";
-const ARCADE_RETURNS = "https://arcadestudio.zendesk.com/hc/en-us/articles/33573465190035-Do-Makers-accept-returns-or-exchanges-of-my-order";
-const DIMENSION = /size|length|width|height|dimension|diameter/i;
+/**
+ * Publish to the Printify shop's sales channel, or open the listing once it exists.
+ * Shopify, Etsy and friends list it themselves, so the store link arrives a little later.
+ */
+function PublishControl({ product, shop, compact, onChange }: { product: ProductCard; shop: Shop | null; compact?: boolean; onChange: (next: ProductCard) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [waiting, setWaiting] = useState(product.publishing);
+  const productRef = useRef(product);
+  productRef.current = product;
+  const changeRef = useRef(onChange);
+  changeRef.current = onChange;
 
-/** Arcade care text uses **bold** and "* " bullets. */
-function CareText({ text }: { text: string }) {
-  const bold = (line: string) => line.split(/\*\*(.+?)\*\*/g).map((part, i) => (i % 2 ? <strong key={i} className="font-semibold text-ink">{part}</strong> : part));
-  const blocks: React.ReactNode[] = [];
-  let list: string[] = [];
-  const flush = () => { if (list.length) blocks.push(<ul key={blocks.length} className="list-disc space-y-1 pl-5">{list.map((li, i) => <li key={i}>{bold(li)}</li>)}</ul>); list = []; };
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line) { flush(); continue; }
-    const item = line.match(/^[*-]\s+(.*)$/);
-    if (item) { list.push(item[1]); continue; }
-    flush();
-    blocks.push(<p key={blocks.length}>{bold(line)}</p>);
+  useEffect(() => {
+    if (!waiting || product.storeUrl) return;
+    let tries = 0;
+    const t = setInterval(async () => {
+      tries += 1;
+      const { products } = await post<{ products: ProductCard[] }>("/api/art", { productIds: [productRef.current.productId] }).catch(() => ({ products: [] as ProductCard[] }));
+      if (products[0]) changeRef.current(products[0]);
+      if (products[0]?.storeUrl || tries > 24) { setWaiting(false); clearInterval(t); }
+    }, 5000);
+    return () => clearInterval(t);
+  }, [waiting, product.storeUrl]);
+
+  async function publish() {
+    setBusy(true); setErr("");
+    try {
+      const r = await post<{ status: "published" | "publishing"; url: string | null }>("/api/publish", { productId: product.productId });
+      if (r.url) onChange({ ...product, storeUrl: r.url, publishing: false });
+      else { onChange({ ...product, publishing: true }); setWaiting(true); }
+    } catch (e) { setErr(message(e)); }
+    finally { setBusy(false); }
   }
-  flush();
-  return <div className="space-y-3">{blocks}</div>;
+
+  const height = compact ? "h-10 text-sm font-semibold tracking-[-0.01em]" : "h-14 font-serif text-[18px] tracking-[-0.01em]";
+  const channel = shop && !shop.custom ? shop.channelLabel : "";
+  return (
+    <div className={compact ? "mt-4" : ""}>
+      {product.storeUrl ? (
+        <a href={product.storeUrl} target={product.storeUrl.startsWith("/") ? undefined : "_blank"} rel="noopener noreferrer" className={`flex w-full items-center justify-center rounded-full bg-pill text-white hover:bg-pill-hover ${height}`}>
+          {channel ? `View on ${channel}` : "View the listing"}
+        </a>
+      ) : waiting || product.publishing ? (
+        <p className={`flex w-full items-center justify-center gap-2 rounded-full border border-field text-muted ${height}`}><Dots />Publishing{channel ? ` to ${channel}` : ""}</p>
+      ) : shop && !shop.canPublish ? (
+        <p className={`flex w-full items-center justify-center rounded-full border border-dashed border-field px-4 text-center text-muted ${compact ? "h-10 text-[12px]" : "h-14 text-sm"}`}>Connect a sales channel in Printify to sell</p>
+      ) : (
+        <button type="button" onClick={publish} disabled={busy || !shop} className={`w-full rounded-full bg-pill text-white hover:bg-pill-hover disabled:opacity-50 ${height}`}>
+          {busy ? "Publishing" : channel ? `Publish to ${channel}` : "Publish"}
+        </button>
+      )}
+      {err && <p className="mt-2 text-center text-[12px] leading-snug text-ink" role="alert">{err}</p>}
+      {compact && product.printifyUrl && (
+        <a href={product.printifyUrl} target="_blank" rel="noopener noreferrer" className="mt-2 block text-center text-[13px] font-semibold tracking-[-0.01em] text-subtle hover:text-ink">Open in Printify</a>
+      )}
+    </div>
+  );
 }
+
+const PRINTIFY_HELP = "https://help.printify.com";
 
 function Section({ title, open, children }: { title: string; open?: boolean; children: React.ReactNode }) {
   return (
@@ -625,34 +617,25 @@ function Section({ title, open, children }: { title: string; open?: boolean; chi
   );
 }
 
-/** A finished product, large, with Arcade's specs and checkout. */
-function ProductPage({ item, product: initial, palette, onBack }: { item: PlanItem; product: ProductCard; palette: { name: string; hex: string }[]; onBack: () => void }) {
+/** A finished product, large, with Printify's mockups, specs, pricing and the publish step. */
+function ProductPage({ item, product: initial, palette, shop, onBack, onChange }: {
+  item: PlanItem; product: ProductCard; palette: { name: string; hex: string }[]; shop: Shop | null; onBack: () => void; onChange: (next: ProductCard) => void;
+}) {
   const [product, setProduct] = useState(initial);
   const [refreshed, setRefreshed] = useState(false);
   const [active, setActive] = useState(0);
-  const [qty, setQty] = useState(1);
-  const [buying, setBuying] = useState(false);
-  const [err, setErr] = useState("");
   const images = [...new Set([product.imageUrl, ...product.images, product.patternImageUrl ?? ""].filter(Boolean))];
   const price = money(product.price);
-  const total = product.price ? money({ ...product.price, amount: product.price.amount * qty }) : null;
+  const margin = product.price && product.cost ? money({ amount: product.price.amount - product.cost.amount, currency: product.price.currency }) : null;
   const specs = product.specs ?? [];
-  const dimensions = specs.filter((spec) => DIMENSION.test(spec.label));
-  const discount = product.discounts?.[0];
+  const update = (next: ProductCard) => { setProduct(next); onChange(next); };
 
-  // Arcade image URLs expire. Re-fetch the card once if an image stops loading.
+  // Printify renders mockups on first request. Re-fetch the card once if an image does not load.
   async function refresh() {
     if (refreshed) return;
     setRefreshed(true);
     const { products } = await post<{ products: ProductCard[] }>("/api/art", { productIds: [product.productId] }).catch(() => ({ products: [] as ProductCard[] }));
-    if (products[0]) setProduct(products[0]);
-  }
-
-  async function buy() {
-    setBuying(true); setErr("");
-    try { await checkout(product.productId, qty); }
-    catch (e) { setErr(message(e)); }
-    finally { setBuying(false); }
+    if (products[0]) update(products[0]);
   }
 
   return (
@@ -668,7 +651,7 @@ function ProductPage({ item, product: initial, palette, onBack }: { item: PlanIt
         <div className="grid gap-10 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:gap-14">
           <section aria-label="Product images">
             <div className="aspect-square overflow-hidden rounded-[18px] border border-[#e6e5e1] bg-white">
-              <img key={images[active]} src={images[active]} alt={item.name} onError={refresh} className="explore-in h-full w-full object-cover" />
+              <img key={images[active]} src={images[active]} alt={item.name} onError={refresh} className={`explore-in h-full w-full ${images[active] === product.patternImageUrl ? "object-contain" : "object-cover"}`} />
             </div>
             {images.length > 1 && (
               <ul className="mt-4 grid grid-cols-5 gap-3">
@@ -677,7 +660,7 @@ function ProductPage({ item, product: initial, palette, onBack }: { item: PlanIt
                     <button
                       type="button"
                       onClick={() => setActive(i)}
-                      aria-label={`Image ${i + 1}${src === product.patternImageUrl ? ", the print" : ""}`}
+                      aria-label={`Image ${i + 1}${src === product.patternImageUrl ? ", the print file" : ""}`}
                       aria-pressed={i === active}
                       className={`block aspect-square w-full overflow-hidden rounded-[12px] border-2 bg-white transition ${i === active ? "border-ink" : "border-transparent opacity-80 hover:opacity-100"}`}
                     >
@@ -690,15 +673,17 @@ function ProductPage({ item, product: initial, palette, onBack }: { item: PlanIt
           </section>
 
           <section>
-            <p className="font-serif text-sm uppercase tracking-[0.08em] text-muted">{item.categoryName}</p>
+            <p className="font-serif text-sm uppercase tracking-[0.08em] text-muted">{item.itemName}</p>
             <h1 className="mt-2 font-serif text-[clamp(2.25rem,4vw,3.5rem)] font-normal leading-[1.02] tracking-[-0.04em]">{item.name}</h1>
             <p className="mt-2 text-sm text-muted">{product.title}</p>
             <div className="mt-6 flex items-center justify-between gap-4">
               {price ? <p className="font-serif text-[40px] leading-none tracking-[-0.03em]">{price}</p> : <span />}
-              <a href="https://www.arcade.ai" target="_blank" rel="noopener noreferrer" className="flex h-11 items-center gap-2 rounded-full border border-field bg-white px-5 font-serif text-[16px] tracking-[-0.01em] hover:border-[#a7b8b0] hover:bg-[#f5f7f4]">
-                <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4"><path fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Zm9.5-13.5 4 4" /></svg>
-                Edit in Arcade
-              </a>
+              {product.printifyUrl && (
+                <a href={product.printifyUrl} target="_blank" rel="noopener noreferrer" className="flex h-11 items-center gap-2 rounded-full border border-field bg-white px-5 font-serif text-[16px] tracking-[-0.01em] hover:border-[#a7b8b0] hover:bg-[#f5f7f4]">
+                  <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4"><path fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Zm9.5-13.5 4 4" /></svg>
+                  Edit in Printify
+                </a>
+              )}
             </div>
 
             <dl className="mt-6 space-y-3 border-y border-line py-5 font-serif text-[17px]">
@@ -719,38 +704,35 @@ function ProductPage({ item, product: initial, palette, onBack }: { item: PlanIt
               </div>
             </dl>
 
-            <div className="flex items-center justify-between py-5">
-              <span className="font-serif text-[17px] tracking-[-0.01em]">Quantity</span>
-              <div className="flex items-center gap-4">
-                <button type="button" onClick={() => setQty((n) => Math.max(1, n - 1))} disabled={qty <= 1} aria-label="One fewer" className="grid h-11 w-11 place-items-center rounded-full bg-[#f1f0ec] text-lg hover:bg-[#e8e6e0] disabled:opacity-40">−</button>
-                <span className="w-6 text-center font-serif text-lg tabular-nums" aria-live="polite">{qty}</span>
-                <button type="button" onClick={() => setQty((n) => Math.min(20, n + 1))} aria-label="One more" className="grid h-11 w-11 place-items-center rounded-full bg-[#f1f0ec] text-lg hover:bg-[#e8e6e0]">+</button>
-              </div>
+            <div className="py-6">
+              <PublishControl product={product} shop={shop} onChange={update} />
+              <p className="mt-3 text-center text-[13px] leading-relaxed text-muted">
+                {product.storeUrl
+                  ? "Listed. Orders through your store go to Printify, which prints and ships them."
+                  : shop?.custom
+                    ? "Publishing lists it on this site's product page. Taking payment needs a checkout; see the README."
+                    : shop && !shop.canPublish
+                      ? "This Printify shop has no sales channel yet."
+                      : `Publishing sends it to ${shop?.channelLabel ?? "your store"}, which takes the orders.`}
+              </p>
             </div>
 
-            <button type="button" onClick={buy} disabled={buying} className="h-14 w-full rounded-full bg-pill font-serif text-[18px] tracking-[-0.01em] text-white hover:bg-pill-hover disabled:opacity-60">
-              {buying ? "Opening checkout" : qty > 1 && total ? `Buy Now · ${total}` : "Buy Now"}
-            </button>
-            {discount && <p className="mt-3 text-center text-[13px] text-muted">{product.maker ?? "This maker"} takes {discount.percent}% off orders over {money({ amount: discount.minSpend, currency: product.price?.currency ?? "USD" })}.</p>}
-            {err && <p className="mt-3 text-center text-[13px] text-ink" role="alert">{err}</p>}
-
-            <div className="mt-6 border-t border-line">
+            <div className="border-t border-line">
               <Section title="Product Details" open>
                 <p>{item.copy}</p>
-                {product.intro && <p className="mt-3">{product.intro}</p>}
-                {product.maker && <p className="mt-3">Made to order by {product.maker}.</p>}
+                <p className="mt-3">{item.design}</p>
+                {product.maker && <p className="mt-3">Printed to order by {product.maker}.</p>}
               </Section>
-              {dimensions.length > 0 && (
-                <Section title="Dimensions">
-                  <ul className="space-y-1">{dimensions.map((d) => <li key={d.label}>{d.label}: {d.value}</li>)}</ul>
+              {product.price && product.cost && (
+                <Section title="Pricing">
+                  <p>Printify charges {money(product.cost)} to make the {product.specs?.find((s) => /option/i.test(s.label)) ? "smallest option" : "piece"}. It sells for {price}, so the shop keeps {margin} before shipping and fees.</p>
+                  <p className="mt-3">The markup lives in <code className="text-[14px]">lib/printify/config.ts</code>.</p>
                 </Section>
               )}
-              {product.care && <Section title="Care Instructions"><CareText text={product.care} /></Section>}
               <Section title="Shipping & Returns">
-                <p>Made to order{product.maker ? ` by ${product.maker}` : ""} and shipped from the maker through Arcade.</p>
+                <p>Made to order and shipped from {product.maker ?? "the print provider"} through Printify once an order comes in.</p>
                 <p className="mt-3">
-                  See Arcade&apos;s <a href={ARCADE_SHIPPING} target="_blank" rel="noopener noreferrer" className="text-ink underline decoration-line underline-offset-4">shipping policies</a> and{" "}
-                  <a href={ARCADE_RETURNS} target="_blank" rel="noopener noreferrer" className="text-ink underline decoration-line underline-offset-4">return policy</a>.
+                  See the <a href={PRINTIFY_HELP} target="_blank" rel="noopener noreferrer" className="text-ink underline decoration-line underline-offset-4">Printify help center</a> for shipping times and the returns policy.
                 </p>
               </Section>
             </div>
@@ -774,17 +756,15 @@ const HERO_SLOTS: { className: string; rot: string; delay: string; mobile?: bool
 
 function HeroProducts() {
   return (
-    <ul className="pointer-events-none absolute inset-0" aria-label="Arcade products">
+    <ul className="pointer-events-none absolute inset-0" aria-label="Products from the prize wheel">
       {heroProducts.map((product, index) => {
         const slot = HERO_SLOTS[index % HERO_SLOTS.length];
         return (
-          <li key={product.href} className="contents">
+          <li key={product.imageUrl} className="contents">
             <a
               href={product.href}
-              target="_blank"
-              rel="noopener noreferrer"
               data-mobile={slot.mobile ? "true" : undefined}
-              aria-label={`${product.title}. Opens on Arcade.`}
+              aria-label={`${product.title}. Spin the prize wheel.`}
               className={`hero-item pointer-events-auto ${slot.className}`}
               style={{ ["--rot" as string]: slot.rot, ["--delay" as string]: slot.delay }}
             >

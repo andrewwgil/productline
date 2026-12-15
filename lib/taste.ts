@@ -2,7 +2,7 @@ import { paletteFromSources } from "./palette";
 import type { Portfolio, TasteProfile } from "./types";
 
 /** The rules-only read of a portfolio, used when no OpenAI key is set. */
-export interface RuleTaste { taste: TasteProfile; patternPrompts: string[]; jewelryPrompt: string; preferredCategories: string[] }
+export interface RuleTaste { taste: TasteProfile; graphic: boolean; preferredItems: string[] }
 
 const MOTIF_RULES: { test: RegExp; motif: string }[] = [
   { test: /light\s*bulb|lightbulb|bulb[-\s]?head/i, motif: "lightbulb-head" },
@@ -83,21 +83,6 @@ const PAPER_FALLBACK = [
   { name: "Cream", hex: "#f4efe6" },
 ];
 
-function promptsFor(motifs: string[], palette: { name: string }[]) {
-  const ink = palette[0]?.name.toLowerCase() ?? "ink";
-  const accent = palette[1]?.name.toLowerCase() ?? "an accent";
-  const accent2 = palette[2]?.name.toLowerCase() ?? accent;
-  const paper = palette[palette.length - 1]?.name.toLowerCase() ?? "cream";
-  const first = motifs[0] ?? "a drawn mark";
-  const second = motifs[1] ?? first;
-  const third = motifs[2] ?? second;
-  return [
-    `${capitalize(first)} and ${second}, ${ink} with ${accent} and ${accent2} on ${paper}, flat graphic, seamless repeat`,
-    `A tossed repeat of ${second} and ${third}, ${accent} and ${accent2} on ${ink}, poster energy, seamless repeat`,
-    `${capitalize(third)} over ${first}, ${ink} line on ${paper} with ${accent} accents, seamless repeat`,
-  ].map((prompt) => prompt.slice(0, 300));
-}
-
 export async function localTaste(p: Portfolio): Promise<RuleTaste> {
   const note = [p.description, p.text].filter(Boolean).join("\n");
   const corpus = [p.title, note].filter(Boolean).join("\n");
@@ -123,8 +108,7 @@ export async function localTaste(p: Portfolio): Promise<RuleTaste> {
       motifs: motifList.slice(0, 6),
       voice: { adjectives: graphic ? ["bold", "graphic", "direct"] : ["considered", "tactile", "clear"], sample },
     },
-    patternPrompts: promptsFor(motifList, palette),
-    jewelryPrompt: `A pendant shaped from ${motifList[0]}, polished metal with a ${palette[1]?.name.toLowerCase() ?? "enamel"} accent`,
-    preferredCategories: apparel ? ["scarves", "decorative pillows", "napkins", "drum lampshades", "tea towels"] : ["scarves", "decorative pillows", "napkins", "drum lampshades"],
+    graphic,
+    preferredItems: apparel ? ["tee", "poster", "sticker", "tote", "mug", "phone-case", "pillow"] : ["poster", "pillow", "mug", "tote", "phone-case", "sticker", "tee"],
   };
 }
