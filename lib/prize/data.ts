@@ -1,13 +1,12 @@
 /**
  * Prize-wheel catalog data shared by the server route and the cabinet.
- * No Node or Arcade calls in this file.
+ * No Node or Printify calls in this file.
  */
 
 export const TAU = Math.PI * 2;
 
 export type TierId = "20" | "50";
-export type PriceSource = "observed" | "mock" | "guess";
-export type World = "print" | "jewelry";
+export type PriceSource = "observed" | "estimate";
 
 export const TIERS: { id: TierId; label: string; max: number }[] = [
   { id: "20", label: "Under $20", max: 20 },
@@ -15,20 +14,20 @@ export const TIERS: { id: TierId; label: string; max: number }[] = [
 ];
 
 export type PrizeCategory = {
+  /** A curated item key from lib/printify/config.ts. */
   categoryId: string;
   name: string;
-  world: World;
-  /** USD (or `currency`) used to filter the item wheel. */
+  /** Retail USD (cost + markup) used to filter the item wheel. */
   price: number;
   currency: string;
   /**
-   * `observed`: products/get on a real product in this category.
-   * `mock`: the price lib/arcade/mock.ts will return for this category.
-   * `guess`: BEST_GUESS_USD below. Not a quote from Arcade.
+   * `observed`: from a product Printify built, so the cost is real.
+   * `estimate`: the item's estimateCostUsd in lib/printify/config.ts, plus markup.
    */
   priceSource: PriceSource;
 };
 
+/** A pattern style from lib/printify/patterns.ts. */
 export type PrizeModel = { modelId: string; name: string; synthetic: boolean };
 export type PrizePalette = { id: string; name: string; colors: string[] };
 
@@ -46,12 +45,14 @@ export type PrizeProduct = {
   title: string;
   imageUrl: string;
   price: { amount: number; currency: string } | null;
-  arcadeUrl: string;
+  /** This site's page for the product. */
+  productUrl: string;
+  /** The product in the Printify editor, live mode only. */
+  printifyUrl: string | null;
   categoryName: string;
   styleName: string;
   paletteName: string;
   colors: string[];
-  world: World;
 };
 
 /** "Under $20" / "Under $50": the price must be strictly below the cap. */
@@ -88,93 +89,6 @@ export function displayName(name: string) {
   if (/\s/.test(trimmed) && /[A-Z]/.test(trimmed)) return trimmed;
   return trimmed.replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
-
-/**
- * BEST-GUESS retail USD for an Arcade category.
- *
- * categories/list and products/list do not include unitPrice. The only live price
- * is products/get, and only after a product exists. Until then the wheel uses this
- * table. Observed products/get prices replace it (see prize-server.ts).
- *
- * Rows that match lib/arcade/mock.ts use that file's prices so the demo and the
- * mock product agree. Every other row is an estimate of typical Arcade retail for
- * that kind of good, not a number returned by the API.
- */
-const BEST_GUESS_USD: { test: RegExp; usd: number }[] = [
-  { test: /ribbon scarf|skinny scarf|hair scarf/, usd: 46 },
-  { test: /cocktail napkin/, usd: 32 },
-  { test: /tea towel|dish towel|kitchen towel/, usd: 38 },
-  { test: /decorative pillow|throw pillow|pillow/, usd: 120 },
-  { test: /drum lamp|lampshade|lamp shade/, usd: 210 },
-  { test: /placemat/, usd: 42 },
-  { test: /napkin/, usd: 68 },
-  { test: /table runner/, usd: 58 },
-  { test: /scarf/, usd: 185 },
-  { test: /bandan+a/, usd: 28 },
-  { test: /pocket square/, usd: 24 },
-  { test: /coaster/, usd: 18 },
-  { test: /greeting card|postcard|note card/, usd: 14 },
-  { test: /sticker/, usd: 9 },
-  { test: /wrapping paper|gift wrap/, usd: 16 },
-  { test: /enamel pin|\bpin\b/, usd: 16 },
-  { test: /charm/, usd: 18 },
-  { test: /earring/, usd: 96 },
-  { test: /pendant/, usd: 260 },
-  { test: /necklace/, usd: 220 },
-  { test: /bracelet/, usd: 180 },
-  { test: /\bring\b/, usd: 340 },
-  { test: /bedding|duvet|quilt/, usd: 240 },
-  { test: /blanket|\bthrow\b/, usd: 140 },
-  { test: /\brug\b/, usd: 320 },
-  { test: /curtain|drape/, usd: 160 },
-  { test: /ceramic|vase/, usd: 88 },
-  { test: /towel/, usd: 36 },
-];
-
-const GUESS_PRINT_DEFAULT = 64;
-const GUESS_JEWELRY_DEFAULT = 200;
-
-export function guessPrice(name: string, world: World) {
-  const haystack = name.toLowerCase();
-  for (const row of BEST_GUESS_USD) {
-    if (row.test.test(haystack)) return row.usd;
-  }
-  return world === "jewelry" ? GUESS_JEWELRY_DEFAULT : GUESS_PRINT_DEFAULT;
-}
-
-/** Used only when models/list is empty (the mock returns none). Never sent as a live modelId. */
-export const FALLBACK_MODELS: PrizeModel[] = [
-  "Batik",
-  "Chinoiserie",
-  "Art Nouveau",
-  "Japanese Woodblock",
-  "Toile",
-  "Italian Silk",
-  "William Morris",
-  "Art Deco",
-  "Ikat",
-  "Paisley",
-  "Shibori",
-  "Suzani",
-  "Damask",
-  "Block Print",
-  "Marbled Paper",
-  "Persian Miniature",
-  "Delft",
-  "Kente",
-  "Provençal",
-  "Liberty Floral",
-  "Medieval Illumination",
-  "Op Art",
-  "Memphis",
-  "Secession",
-  "Madhubani",
-  "Portuguese Tile",
-].map((name) => ({
-  modelId: `fallback:${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
-  name,
-  synthetic: true,
-}));
 
 export const PALETTES: PrizePalette[] = [
   { id: "marquee-neon", name: "Marquee Neon", colors: ["#ff2bd6", "#3dfff2", "#ffe56a", "#1a0a24", "#ff6b3d"] },

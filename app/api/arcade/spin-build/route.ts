@@ -1,11 +1,11 @@
-import { loadCatalog, startSpin, tickSpin, type SpinStart, type SpinTick } from "@/lib/arcade/prize-server";
-import { tierById } from "@/lib/arcade/prize-data";
+import { loadCatalog, startSpin, tickSpin, type SpinStart, type SpinTick } from "@/lib/prize/server";
+import { tierById } from "@/lib/prize/data";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-/** Catalog for the prize wheel. The Arcade key stays on the server. */
+/** Catalog for the prize wheel. The Printify token stays on the server. */
 export async function GET() {
   try {
     return Response.json(await loadCatalog());
@@ -15,9 +15,8 @@ export async function GET() {
 }
 
 /**
- * action "start" begins patterns/create.
- * action "tick" polls jobs/get and, for a print category, continues into products/create.
- * Jewelry never calls products/create.
+ * action "start" draws the pattern for the spun item and uploads it to Printify.
+ * action "tick" creates the product, then waits for its mockups.
  */
 export async function POST(req: Request) {
   const body = await req.json().catch(() => null);
@@ -42,20 +41,20 @@ function readStart(body: Record<string, unknown>): SpinStart {
 }
 
 function readTick(body: Record<string, unknown>): SpinTick {
-  const world = body.world === "print" || body.world === "jewelry" ? body.world : undefined;
-  const colors = Array.isArray(body.colors) ? body.colors.filter((color): color is string => typeof color === "string").slice(0, 8) : undefined;
+  const str = (value: unknown, max = 160) => (typeof value === "string" && value ? value.slice(0, max) : undefined);
+  const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : undefined);
   return {
     spinId: stringField(body.spinId, "spinId"),
-    phase: body.phase === "product" ? "product" : "pattern",
-    jobId: typeof body.jobId === "string" ? body.jobId : undefined,
-    categoryId: typeof body.categoryId === "string" ? body.categoryId : undefined,
-    world,
-    categoryName: typeof body.categoryName === "string" ? body.categoryName.slice(0, 120) : undefined,
-    styleName: typeof body.styleName === "string" ? body.styleName.slice(0, 120) : undefined,
-    paletteName: typeof body.paletteName === "string" ? body.paletteName.slice(0, 120) : undefined,
-    colors,
-    patternId: typeof body.patternId === "string" ? body.patternId : undefined,
-    productRequestId: typeof body.productRequestId === "string" ? body.productRequestId : undefined,
+    phase: body.phase === "pattern" ? "pattern" : "product",
+    jobId: str(body.jobId, 64),
+    categoryId: str(body.categoryId, 64),
+    categoryName: str(body.categoryName, 120),
+    styleName: str(body.styleName, 120),
+    paletteName: str(body.paletteName, 120),
+    colors: Array.isArray(body.colors) ? body.colors.filter((color): color is string => typeof color === "string").slice(0, 8) : undefined,
+    patternId: str(body.patternId, 64),
+    width: num(body.width),
+    height: num(body.height),
   };
 }
 
@@ -65,5 +64,5 @@ function stringField(value: unknown, name: string) {
 }
 
 function message(err: unknown) {
-  return err instanceof Error ? err.message : "Arcade could not build this prize.";
+  return err instanceof Error ? err.message : "Printify could not build this prize.";
 }

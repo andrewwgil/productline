@@ -15,7 +15,7 @@ import {
   type PrizePalette,
   type PrizeProduct,
   type TierId,
-} from "@/lib/arcade/prize-data";
+} from "@/lib/prize/data";
 import CabinetScene from "./cabinet";
 import { playLand, playLever, playPeg, playWin, setArcadeMuted, startWhoosh, stopWhoosh, unlockArcadeAudio } from "./sounds";
 import type { WheelSlice } from "./wheel-texture";
@@ -36,7 +36,8 @@ type JobState = {
   phase: "pattern" | "product";
   jobId: string;
   patternId?: string;
-  productRequestId: string;
+  width?: number;
+  height?: number;
   pollMs: number;
   mock: boolean;
 };
@@ -58,7 +59,7 @@ async function post<T>(body: unknown): Promise<T> {
     body: JSON.stringify(body),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || "Arcade could not build this prize.");
+  if (!response.ok) throw new Error(data.error || "Printify could not build this prize.");
   return data as T;
 }
 
@@ -222,7 +223,7 @@ export default function ArcadeExperience() {
         paletteId: current.palette.id,
       });
       if (!alive()) return;
-      if (state.status === "failed") throw new Error(state.error || "Arcade could not start.");
+      if (state.status === "failed") throw new Error(state.error || "The press could not start.");
       for (;;) {
         const tick = await post<JobState & { status: string; error?: string; product?: PrizeProduct }>({
           action: "tick",
@@ -230,16 +231,16 @@ export default function ArcadeExperience() {
           phase: state.phase,
           jobId: state.jobId,
           patternId: state.patternId,
-          productRequestId: state.productRequestId,
+          width: state.width,
+          height: state.height,
           categoryId: current.item.categoryId,
-          world: current.item.world,
           categoryName: current.item.name,
           styleName: displayName(current.style.name),
           paletteName: current.palette.name,
           colors: current.palette.colors,
         });
         if (!alive()) return;
-        if (tick.status === "failed") throw new Error(tick.error || "Arcade could not make this prize.");
+        if (tick.status === "failed") throw new Error(tick.error || "Printify could not make this prize.");
         if (tick.status === "succeeded" && tick.product) {
           const wait = 2400 - (Date.now() - startedAt);
           if (wait > 0) await sleep(wait);
@@ -247,7 +248,7 @@ export default function ArcadeExperience() {
           setProduct(tick.product);
           setPhase("reveal");
           playWin();
-          setLive(`${tick.product.title}, ${tick.product.price ? money(tick.product.price.amount, tick.product.price.currency) : "priced by Arcade"}.`);
+          setLive(`${tick.product.title}, ${tick.product.price ? money(tick.product.price.amount, tick.product.price.currency) : "priced by Printify"}.`);
           return;
         }
         state = {
@@ -255,7 +256,8 @@ export default function ArcadeExperience() {
           phase: tick.phase || state.phase,
           jobId: tick.jobId || state.jobId,
           patternId: tick.patternId || state.patternId,
-          productRequestId: tick.productRequestId || state.productRequestId,
+          width: tick.width || state.width,
+          height: tick.height || state.height,
           pollMs: tick.pollMs || state.pollMs,
           mock: tick.mock ?? state.mock,
         };
@@ -265,7 +267,7 @@ export default function ArcadeExperience() {
       }
     } catch (err) {
       if (!alive()) return;
-      setError(err instanceof Error ? err.message : "Arcade could not make this prize.");
+      setError(err instanceof Error ? err.message : "Printify could not make this prize.");
       setPhase("error");
       setLive("The press stopped.");
     }
@@ -423,7 +425,7 @@ export default function ArcadeExperience() {
               ITEM {picks.item?.name}<br />
               STYLE {picks.style ? displayName(picks.style.name) : ""}<br />
               COLOR {picks.palette?.name}<br />
-              {printPhase === "product" ? "The maker is at the press…" : "Laying down the pattern…"}
+              {printPhase === "product" ? "Printify is at the press…" : "Laying down the pattern…"}
               <div className="arcade-scan" />
             </div>
           </div>
@@ -431,18 +433,18 @@ export default function ArcadeExperience() {
         {phase === "reveal" && product && (
           <div className="arcade-reveal" data-testid="reveal">
             {product.imageUrl && (
-              // Arcade image URLs expire and the mock returns a data URL, so the optimizer cannot cache them.
+              // Printify mockups are remote and the mock returns a data URL, so the optimizer cannot cache them.
               // eslint-disable-next-line @next/next/no-img-element
               <img src={product.imageUrl} alt={product.title} />
             )}
             <p className="arcade-kicker">{product.categoryName} · {product.styleName} · {product.paletteName}</p>
             <h2>{product.title}</h2>
-            <p className="arcade-price">{product.price ? money(product.price.amount, product.price.currency) : "Price from Arcade"}</p>
+            <p className="arcade-price">{product.price ? money(product.price.amount, product.price.currency) : "Price from Printify"}</p>
             <ul className="arcade-chips" aria-label="Palette">
               {product.colors.map((hex) => <li key={hex}><span className="arcade-swatch" style={{ background: hex }} />{hex}</li>)}
             </ul>
             <div className="arcade-actions">
-              <a className="arcade-link" href={product.arcadeUrl} target="_blank" rel="noopener noreferrer">Open in Arcade</a>
+              <a className="arcade-link" href={product.productUrl}>See the product</a>
               <button type="button" className="arcade-text" onClick={reset}>Spin again</button>
             </div>
           </div>
@@ -469,12 +471,12 @@ export default function ArcadeExperience() {
           {filteredEmpty && (
             <p className="arcade-empty">
               Nothing on this wheel is {tier === "20" ? "under $20" : "under $50"}.
-              {closest.length > 0 && ` Closest: ${closest.map((category) => `${category.name} ${money(category.price, category.currency)}${category.priceSource === "guess" ? " est." : ""}`).join(", ")}.`}
+              {closest.length > 0 && ` Closest: ${closest.map((category) => `${category.name} ${money(category.price, category.currency)}${category.priceSource === "estimate" ? " est." : ""}`).join(", ")}.`}
             </p>
           )}
           {(picks.item || picks.style || picks.palette) && phase !== "reveal" && (
             <ul className="arcade-chips">
-              {picks.item && <li>Item · {picks.item.name} · {money(picks.item.price, picks.item.currency)}{picks.item.priceSource === "guess" ? " est." : ""}</li>}
+              {picks.item && <li>Item · {picks.item.name} · {money(picks.item.price, picks.item.currency)}{picks.item.priceSource === "estimate" ? " est." : ""}</li>}
               {picks.style && <li>Style · {displayName(picks.style.name)}</li>}
               {picks.palette && <li>Color · {picks.palette.name}</li>}
             </ul>

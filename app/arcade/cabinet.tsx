@@ -10,7 +10,7 @@ import {
   type Group,
   type Texture,
 } from "three";
-import { forwardLanding } from "@/lib/arcade/prize-data";
+import { forwardLanding } from "@/lib/prize/data";
 import { makeBulbTexture, makeMarqueeTexture, makeWheelTexture, makeWoodTexture, type WheelSlice } from "./wheel-texture";
 
 const WHEEL_Y = 0.22;
